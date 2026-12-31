@@ -1,3 +1,5 @@
+{.passC: "-ffp-contract=off".}
+
 import std / [syncio, math, monotimes, parfor]
 
 const

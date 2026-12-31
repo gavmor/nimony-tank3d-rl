@@ -1,6 +1,8 @@
 # Shared 3D 6-DOF Tracked Tank + Multi-Lap Deformable Soil Physics Core
 # Used by both the C-ABI shared library (tank3d_vec_env.nim) and pure-Nimony PPO (train_ppo.nim).
 
+{.passC: "-ffp-contract=off".}
+
 import std / math
 
 const
@@ -251,6 +253,39 @@ proc sampleSoil*(g: SoilGrid; wx, wz: float32;
   let invL = 1.0'f32 / float32(sqrt(float64(dhdx * dhdx + 1.0'f32 + dhdz * dhdz)))
   nOut = v3(-dhdx * invL, invL, -dhdz * invL)
 
+proc sampleSoilObs*(g: SoilGrid; wx, wz: float32;
+                    hOut, softOut, rutOut: var float32) {.inline.} =
+  ## Fast bilinear soil probe for observations (omits surface-normal sqrt/div).
+  let cx = clampF(wx / CellSize, 1.0'f32, float32(GridW - 3))
+  let cz = clampF(wz / CellSize, 1.0'f32, float32(GridD - 3))
+  let ix = int(cx)
+  let iz = int(cz)
+  let fx = cx - float32(ix)
+  let fz = cz - float32(iz)
+
+  let i00 = cellIdx(ix, iz)
+  let i10 = cellIdx(ix + 1, iz)
+  let i01 = cellIdx(ix, iz + 1)
+  let i11 = cellIdx(ix + 1, iz + 1)
+
+  let h00 = g.height[i00]
+  let h10 = g.height[i10]
+  let h01 = g.height[i01]
+  let h11 = g.height[i11]
+  hOut = (h00 + (h10 - h00) * fx) * (1.0'f32 - fz) + (h01 + (h11 - h01) * fx) * fz
+
+  let s00 = g.softness[i00]
+  let s10 = g.softness[i10]
+  let s01 = g.softness[i01]
+  let s11 = g.softness[i11]
+  softOut = (s00 + (s10 - s00) * fx) * (1.0'f32 - fz) + (s01 + (s11 - s01) * fx) * fz
+
+  let r00 = g.rutDepth[i00]
+  let r10 = g.rutDepth[i10]
+  let r01 = g.rutDepth[i01]
+  let r11 = g.rutDepth[i11]
+  rutOut = (r00 + (r10 - r00) * fx) * (1.0'f32 - fz) + (r01 + (r11 - r01) * fx) * fz
+
 proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
                         loadN, slipSpeed, soft: float32;
                         sideDirX, sideDirZ: float32;
@@ -453,21 +488,20 @@ proc buildObsArray*(e: EnvSlot): array[ObsDim, float32] =
   let hrz = hfx
 
   var baseH, baseS, baseR = 0.0'f32
-  var tmpN = v3(0.0'f32, 1.0'f32, 0.0'f32)
-  sampleSoil(e.grid, e.tank.pos.x, e.tank.pos.z, baseH, baseS, baseR, tmpN)
+  sampleSoilObs(e.grid, e.tank.pos.x, e.tank.pos.z, baseH, baseS, baseR)
 
   let latOffs: array[3, float32] = [-4.2'f32, 0.0'f32, 4.2'f32]
   for j in 0 ..< 3:
     var sh, ss, sr = 0.0'f32
     let px1 = e.tank.pos.x + hfx * 6.5'f32 + hrx * latOffs[j]
     let pz1 = e.tank.pos.z + hfz * 6.5'f32 + hrz * latOffs[j]
-    sampleSoil(e.grid, px1, pz1, sh, ss, sr, tmpN)
+    sampleSoilObs(e.grid, px1, pz1, sh, ss, sr)
     result[11 + j] = ss
     result[14 + j] = clampF(sr * 1.6'f32, 0.0'f32, 2.0'f32)
 
     let px2 = e.tank.pos.x + hfx * 11.5'f32 + hrx * (latOffs[j] * 1.35'f32)
     let pz2 = e.tank.pos.z + hfz * 11.5'f32 + hrz * (latOffs[j] * 1.35'f32)
-    sampleSoil(e.grid, px2, pz2, sh, ss, sr, tmpN)
+    sampleSoilObs(e.grid, px2, pz2, sh, ss, sr)
     result[17 + j] = clampF((sh - baseH) * 0.45'f32, -2.0'f32, 2.0'f32)
 
   result[20] = clampF(e.tank.bellyDrag * 2.0'f32, 0.0'f32, 2.0'f32)
