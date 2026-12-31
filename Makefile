@@ -4,7 +4,7 @@ PYTHON ?= python3
 # Do NOT pass --cpuPreset:x86-64-v3 to `nimony n` (see issue #1).
 C_PRESET ?= --cpuPreset:x86-64-v3
 
-.PHONY: all lib bench es ppo-native ppo-native-n ppo-torch play clean
+.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback play clean
 
 all: lib
 
@@ -27,12 +27,29 @@ ppo-native:
 	@mkdir -p build
 	$(NIMONY) c --opt:speed $(C_PRESET) -r train_ppo.nim
 
+ppo-blas:
+	@mkdir -p build
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) -d:useBlas -d:blasParChunks -r train_ppo.nim
+
+ppo-blas-256:
+	@mkdir -p build
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) -d:useBlas -d:blasParChunks -d:hid256 -r train_ppo.nim
+
+ppo-bench:
+	@mkdir -p build
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) -d:useBlas -d:blasParChunks -d:bench -r train_ppo.nim
+
 ppo-native-n:
 	@mkdir -p build
 	$(NIMONY) n --opt:speed -r train_ppo.nim
 
 ppo-torch: lib
 	$(PYTHON) train_ppo.py --num-envs 64 --total-steps 2000000
+
+rollback:
+	@mkdir -p build
+	$(NIMONY) c --opt:speed $(C_PRESET) -o:build/enet_rollback enet_rollback.nim
+	./build/enet_rollback
 
 play:
 	@echo "Open http://localhost:8080/play.html (or open play.html directly in any browser)"

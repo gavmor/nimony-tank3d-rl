@@ -12,3 +12,6 @@ __pycache__/
 *.json
 .venv/
 venv/
+*.tar.gz
+examples/mujoco_backend/mujoco-*/
+examples/mujoco_backend/bench_mujoco

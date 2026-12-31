@@ -2,54 +2,61 @@
 
 A pure-[Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation on a **2.5D multi-lap deformable soil grid** (Bekker–Wong-inspired rut carving, lateral mud berms, thixotropic multi-pass soil churning, and hull belly-out drag), featuring:
 
-1. **Zero-dependency pure-Nimony PPO (`train_ppo.nim`)** — Actor-Critic MLP, analytical backprop (with startup finite-difference gradcheck), GAE, parallel `||<` rollouts + minibatch gradient accumulation, and Adam. Runs with **zero Python and zero PyTorch** (and even zero C compiler via `nimony n`).
-2. **Playable 3D WebGL Human Tank Racer (`play.html`)** — Zero-dependency browser racer with **WASD + Mouse controls** (differential track steering, mouse-aimed 3D turret, left-click terrain-cratering HE shells, right-drag camera orbit, optional mouse-steer assist) racing head-to-head against the embedded Nimony-trained PPO AI tank on the **same shared deformable soil grid**.
-3. **Standalone pure-Nimony ARS (`tank3d_multilap.nim`)** — Top-K antithetic Evolution Strategies trainer + sparse 3D replay exporter.
-4. **Optional zero-copy C-ABI shared library (`libtank3d_env.so`) + PyTorch PPO (`train_ppo.py`)** — For plugging into external Python RL stacks (CleanRL / PufferLib / PyTorch).
+1. **Pure-Nimony + Optional OpenBLAS PPO (`train_ppo.nim`, `openblas.nim`)** — Actor-Critic MLP (`Hid=48` or `-d:hid256` 144k params), analytical backprop (with startup gradcheck), GAE, parallel `||<` rollouts + sharded single-threaded `cblas_sgemm` (`-d:useBlas -d:blasParChunks`), and Adam. Zero external dependencies by default; `11 LOC` pure `importc` to `libopenblas` for up to **6.02×** faster backprop.
+2. **Deterministic ENet UDP Rollback (`enet_rollback.nim`, `enet.nim`)** — `76 LOC` pure `importc` to `libenet`, flat value-type `WorldState` (`49,308 B`, single `memcpy` snapshots in **`1.33 µs`**), **`17.2 µs`** 8-frame rollback re-sim (`0.05%` of a 30 Hz frame), **`1.0 KB/s`** wire bandwidth, and verified bit-exact FNV-1a64 parity across 229 rollbacks + 11% packet loss.
+3. **Playable 3D WebGL Human Tank Racer (`play.html`)** — Zero-dependency browser racer with **WASD + Mouse controls** (differential track steering, mouse-aimed 3D turret, left-click terrain-cratering HE shells, right-drag camera orbit, optional mouse-steer assist) racing head-to-head against the embedded Nimony-trained PPO AI tank on the **same shared deformable soil grid**.
+4. **Standalone pure-Nimony ARS (`tank3d_multilap.nim`)** — Top-K antithetic Evolution Strategies trainer + sparse 3D replay exporter.
+5. **Optional C-ABI shared library (`libtank3d_env.so`) + PyTorch PPO (`train_ppo.py`)** and **MuJoCo 4.2.0 PoC (`examples/mujoco_backend/`)** — Alternative articulated rigid-body backend with live `hfield_data` rutting and `0.195 µs` `mj_getState(INTEGRATION)` snapshots.
 
-## Measured Results (4-Core Xeon CPU)
+## Measured Results (4-vCPU Xeon Platinum 8581C, Zero-Contention)
 
-| Mode | Details | Throughput / Wall Time | Result |
+| Mode | Details | Throughput / Latency | Result |
 | :--- | :--- | :--- | :--- |
-| **Pure-Nimony PPO** (`make ppo-native`) | 64 envs × 128 steps × 180 updates (1.47M steps, `21→48→48→2/1`, domain-randomized) | **48.9k end-to-end steps/sec** incl. backprop + Adam (**30.2 s** total) | **18/18 gates** on fixed 3-lap circuit; **13/16 (81%)** finish all 3 laps on unseen domain-randomized mud/rut tracks |
-| **Pure-Nimony ARS** (`make es`) | 48 envs × 85 gens (up to 5.14M steps, fixed 3-lap circuit) | **~2.0M 3D env-steps/sec** (**2.6 s** total) | **18/18 gates** in 1,166 steps (`0.94 m` max rut) |
-| **Python `ctypes` → `libtank3d_env.so`** (`make bench`) | 64–128 vectorized envs via `||<` | **~1.05M–1.22M 3D env-steps/sec** | 106 KB `.so`, linked only against `libc.so.6` |
+| **Pure-Nimony Physics (`tank3d_core.nim`)** | 64 envs × 4T (`nimony c --opt:speed --cpuPreset:x86-64-v3`, `-ffp-contract=off`, bounds checks ON) | **2.66M–3.43M env-steps/sec** | Bit-exact IEEE-754 parity with Rust (`2.81M`) & strict-FP C++ (`3.13M`) |
+| **OpenBLAS PPO (`make ppo-blas`)** | `Hid=48` (6.9k params), `4×B=256` `||<` + `OPENBLAS_NUM_THREADS=1` | **70.7k end-to-end steps/sec** (**1.94×** backprop vs scalar) | **18/18 gates** fixed; **81%** unseen domain-randomized 3-lap tracks |
+| **OpenBLAS PPO (`make ppo-blas-256`)** | `Hid=256` (144k params), `4×B=256` `||<` + `OPENBLAS_NUM_THREADS=1` | **13.1k end-to-end steps/sec** (**6.02×** backprop vs scalar) | Full-param BLAS vs scalar gradcheck diff `5.96e-8` |
+| **ENet UDP Rollback (`make rollback`)** | 2-peer loopback UDP, ~125 ms delay, 11% drops, 600 frames | **`1.33 µs`** `memcpy` snap / **`17.2 µs`** 8-frame re-sim / **`1.0 KB/s`** wire | **Bit-exact** `0x6fc6d84d83a5d0f2` (`0/49,308` byte diffs across 229 rollbacks) |
+| **Python `ctypes` → `libtank3d_env.so`** (`make bench`) | 64 vectorized envs via `||<` | **~1.27M 3D env-steps/sec** | 110 KB `.so`, linked only against `libc.so.6` |
+| **MuJoCo 4.2.0 PoC (`examples/mujoco_backend/`)** | 64 race-free `mjModel`s + live `hfield_data` rutting | **`138.7k` env-steps/sec** / **`0.195 µs`** `mj_getState` + hfield snap | Archived PoC for articulated rigid-body needs |
 
 ## Repository Layout
 
 | File | Description |
 | :--- | :--- |
-| `tank3d_core.nim` | Shared 6-DOF tracked tank physics, 2.5D multi-pass deformable soil grid, observations, and `EnvSlot` |
-| `train_ppo.nim` | Zero-dependency pure-Nimony PPO trainer (backprop, gradcheck, GAE, parallel minibatch grads, Adam) |
+| `tank3d_core.nim` | Shared 6-DOF tracked tank physics, 2.5D multi-pass deformable soil grid (`{.passC: "-ffp-contract=off".}`), `sampleSoilObs`, and `EnvSlot` |
+| `train_ppo.nim` | Pure-Nimony PPO trainer with optional batched OpenBLAS (`-d:useBlas -d:blasParChunks -d:hid256`) |
+| `openblas.nim` | Minimal 11-LOC pure `importc` binding to `cblas_sgemm` (`-lopenblas`) |
+| `enet.nim` | Minimal 76-LOC pure `importc` binding to `libenet` 1.3.x (`-lenet`) |
+| `enet_rollback.nim` | 2-peer loopback UDP GGPO-style deterministic `memcpy` rollback verifier + micro-benchmarks |
 | `play.html` | Self-contained 3D WebGL human tank racer (WASD + Mouse controls + embedded Nimony PPO AI opponent) |
 | `tank3d_multilap.nim` | Standalone pure-Nimony 3-lap ARS trainer + sparse 3D replay exporter |
-| `tank3d_vec_env.nim` | Thin C-ABI shared library wrapper (`nimony c --app:lib`) around `tank3d_core.nim` |
-| `tank3d_vec_env.h` | C ABI header documenting exported functions and buffer layouts |
-| `tank3d_env.py` | Zero-copy Python `ctypes` wrapper (`Tank3DVecEnv`) for PyTorch, NumPy, or stdlib |
-| `train_ppo.py` | CleanRL-style PyTorch PPO trainer wired directly to `libtank3d_env.so` |
-| `Makefile` | Targets for pure-Nimony PPO, ARS, `.so` build, Python benchmark, PyTorch PPO, and browser play |
+| `tank3d_vec_env.nim` / `.h` | Thin C-ABI shared library wrapper (`nimony c --app:lib`) around `tank3d_core.nim` |
+| `tank3d_env.py` / `train_ppo.py` | Zero-copy Python `ctypes` wrapper (`Tank3DVecEnv`) and CleanRL-style PyTorch PPO trainer |
+| `examples/mujoco_backend/` | MuJoCo 4.2.0 C-API proof-of-concept (`88 LOC` `importc`, live `hfield_data`, `0.195 µs` `mj_getState` snapshots) |
+| `Makefile` | Targets for OpenBLAS/pure-Nimony PPO, ENet rollback, ARS, `.so` benchmark, PyTorch PPO, and browser play |
 
 ## Quick Start
 
-Requires [Nimony 6.0.0](https://nimony.org/download.html) on `PATH` (or just open `play.html` directly in any browser with zero dependencies!).
+Requires [Nimony 6.0.0](https://nimony.org/download.html) on `PATH` (optional: `libopenblas-dev` for `ppo-blas*`, `libenet-dev` for `rollback`—or just open `play.html` directly in any browser with zero dependencies).
 
 ```bash
 # 0. Drive a tank yourself with WASD + Mouse against the trained PPO AI!
 make play                # serves play.html on http://localhost:8080/play.html
 
-# 1. Train PPO completely in pure Nimony (no Python, no PyTorch)
-make ppo-native          # via C backend (--opt:speed)
-# or with Nimony's own native backend (no C compiler required!):
-make ppo-native-n
+# 1. Run deterministic 2-peer ENet UDP + memcpy rollback verification
+make rollback
 
-# 2. Run pure-Nimony 3-lap ARS (~2.6 s on 4 cores)
+# 2. Train PPO in Nimony with sharded 1T OpenBLAS (or zero-dep scalar)
+make ppo-blas            # Hid=48, 4x B=256 ||< + OPENBLAS_NUM_THREADS=1 (~70.7k sps)
+make ppo-blas-256        # Hid=256 (144k params, ~6.0x faster backprop)
+make ppo-native          # zero external dependencies (scalar loops)
+
+# 3. Quick 16-update OpenBLAS PPO throughput benchmark
+make ppo-bench
+
+# 4. Run pure-Nimony 3-lap ARS or Python C-ABI benchmark
 make es
-
-# 3. Build build/libtank3d_env.so and benchmark the Python C-ABI bridge
 make bench
-
-# 4. Optional: train via PyTorch PPO against libtank3d_env.so
-make ppo-torch
 ```
 
 ## Observation, Action & Info Layout
