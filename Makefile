@@ -1,0 +1,27 @@
+NIMONY ?= nimony
+PYTHON ?= python3
+
+.PHONY: all lib bench es ppo clean
+
+all: lib
+
+lib:
+	@mkdir -p build
+	$(NIMONY) c --app:lib --opt:speed tank3d_vec_env.nim
+	@SO=$$(find nimcache -name 'libtank3d_vec_env.so' | head -n 1); \
+	  test -n "$$SO" || (echo "Error: libtank3d_vec_env.so not found in nimcache/" >&2; exit 1); \
+	  cp "$$SO" build/libtank3d_env.so
+	@ls -lh build/libtank3d_env.so
+
+bench: lib
+	$(PYTHON) tank3d_env.py
+
+es:
+	@mkdir -p build
+	$(NIMONY) c --opt:speed -r tank3d_multilap.nim
+
+ppo: lib
+	$(PYTHON) train_ppo.py --num-envs 64 --total-steps 2000000
+
+clean:
+	rm -rf build nimcache __pycache__

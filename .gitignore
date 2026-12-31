@@ -1,0 +1,14 @@
+nimcache/
+build/
+__pycache__/
+*.pyc
+*.pyo
+*.so
+*.dylib
+*.dll
+*.o
+*.a
+*.pt
+*.json
+.venv/
+venv/
