@@ -1,49 +1,50 @@
 # nimony-tank3d-rl
 
-A pure-[Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation on a **2.5D multi-lap deformable soil grid** (Bekker–Wong-inspired rut carving, lateral mud berms, thixotropic multi-pass soil churning, and hull belly-out drag), exported as a zero-copy C-ABI shared library (`libtank3d_env.so`) for **PyTorch PPO** alongside a standalone pure-Nimony parallel Evolution Strategies (ARS) trainer.
+A pure-[Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation on a **2.5D multi-lap deformable soil grid** (Bekker–Wong-inspired rut carving, lateral mud berms, thixotropic multi-pass soil churning, and hull belly-out drag), featuring:
 
-## Highlights
+1. **Zero-dependency pure-Nimony PPO (`train_ppo.nim`)** — Actor-Critic MLP, analytical backprop (with startup finite-difference gradcheck), GAE, parallel `||<` rollouts + minibatch gradient accumulation, and Adam. Runs with **zero Python and zero PyTorch** (and even zero C compiler via `nimony n`).
+2. **Standalone pure-Nimony ARS (`tank3d_multilap.nim`)** — Top-K antithetic Evolution Strategies trainer + sparse 3D replay exporter.
+3. **Optional zero-copy C-ABI shared library (`libtank3d_env.so`) + PyTorch PPO (`train_ppo.py`)** — For plugging into external Python RL stacks (CleanRL / PufferLib / PyTorch).
 
-- **Zero external C/C++ dependencies:** Pure Nimony 6.0.0 (`libtank3d_env.so` is ~106 KB, linked only against `libc.so.6`).
-- **6-DOF tracked vehicle physics:** Quaternion kinematics, body-frame inertia (pitch/roll/yaw), 6 spring-damper road-wheels (3 left, 3 right), differential left/right tread drive, and high-centered belly-pan mud drag.
-- **Persistent 3-lap deformable soil (`64×48`):** Wheel load and slip carve 3D trenches, push displaced mud outward into lateral berms, and churn wet soil across repeated passes (`Lap 1 → Lap 2 → Lap 3`).
-- **Multi-core vectorized stepping via Nimony `||<`:** All `N` environments step concurrently across CPU cores using `std/parfor` (`workload = CpuBound`), with automatic in-place episode resets and optional per-episode domain randomization (shifted mud bogs + pre-carved traffic ruts).
-- **Zero-copy Python bridge:** `tank3d_env.py` passes raw `float32*` / `uint8*` pointers directly from PyTorch CPU tensors (`tensor.data_ptr()`), NumPy arrays, or stdlib `ctypes` buffers.
+## Measured Results (4-Core Xeon CPU)
 
-### Measured Throughput (4-Core Xeon CPU)
-
-| Mode | Vectorized Envs | Throughput |
-| :--- | ---: | ---: |
-| Pure Nimony (`nimony c --opt:speed`, `||<`) | 48 | **~2.0M 3D env-steps/sec** |
-| Python `ctypes` → `libtank3d_env.so` (`||<`) | 64 | **~1.21M 3D env-steps/sec** |
-| Python `ctypes` → `libtank3d_env.so` (`||<`) | 128 | **~1.22M 3D env-steps/sec** |
+| Mode | Details | Throughput / Wall Time | Result |
+| :--- | :--- | :--- | :--- |
+| **Pure-Nimony PPO** (`make ppo-native`) | 64 envs × 128 steps × 180 updates (1.47M steps, `21→48→48→2/1`, domain-randomized) | **48.9k end-to-end steps/sec** incl. backprop + Adam (**30.2 s** total) | **18/18 gates** on fixed 3-lap circuit; **13/16 (81%)** finish all 3 laps on unseen domain-randomized mud/rut tracks |
+| **Pure-Nimony ARS** (`make es`) | 48 envs × 85 gens (up to 5.14M steps, fixed 3-lap circuit) | **~2.0M 3D env-steps/sec** (**2.6 s** total) | **18/18 gates** in 1,166 steps (`0.94 m` max rut) |
+| **Python `ctypes` → `libtank3d_env.so`** (`make bench`) | 64–128 vectorized envs via `||<` | **~1.05M–1.22M 3D env-steps/sec** | 106 KB `.so`, linked only against `libc.so.6` |
 
 ## Repository Layout
 
 | File | Description |
 | :--- | :--- |
-| `tank3d_vec_env.nim` | Vectorized 3-lap 6-DOF deformable-soil environment exporting the C ABI (`--app:lib`) |
-| `tank3d_vec_env.h` | C header documenting the 7 exported functions and observation/action/info layouts |
-| `tank3d_env.py` | Zero-copy Python `ctypes` wrapper (`Tank3DVecEnv`) for PyTorch, NumPy, or stdlib |
-| `train_ppo.py` | CleanRL-style continuous-action PyTorch PPO trainer wired directly to `libtank3d_env.so` |
+| `tank3d_core.nim` | Shared 6-DOF tracked tank physics, 2.5D multi-pass deformable soil grid, observations, and `EnvSlot` |
+| `train_ppo.nim` | Zero-dependency pure-Nimony PPO trainer (backprop, gradcheck, GAE, parallel minibatch grads, Adam) |
 | `tank3d_multilap.nim` | Standalone pure-Nimony 3-lap ARS trainer + sparse 3D replay exporter |
-| `Makefile` | Build, benchmark, ES, and PPO targets |
+| `tank3d_vec_env.nim` | Thin C-ABI shared library wrapper (`nimony c --app:lib`) around `tank3d_core.nim` |
+| `tank3d_vec_env.h` | C ABI header documenting exported functions and buffer layouts |
+| `tank3d_env.py` | Zero-copy Python `ctypes` wrapper (`Tank3DVecEnv`) for PyTorch, NumPy, or stdlib |
+| `train_ppo.py` | CleanRL-style PyTorch PPO trainer wired directly to `libtank3d_env.so` |
+| `Makefile` | Targets for pure-Nimony PPO, ARS, `.so` build, Python benchmark, and PyTorch PPO |
 
 ## Quick Start
 
-Requires [Nimony 6.0.0](https://nimony.org/download.html) on `PATH` and a C compiler (`gcc`/`clang`) for `--app:lib`.
+Requires [Nimony 6.0.0](https://nimony.org/download.html) on `PATH`.
 
 ```bash
-# 1. Build build/libtank3d_env.so and run the Python zero-copy benchmark
+# 1. Train PPO completely in pure Nimony (no Python, no PyTorch)
+make ppo-native          # via C backend (--opt:speed)
+# or with Nimony's own native backend (no C compiler required!):
+make ppo-native-n
+
+# 2. Run pure-Nimony 3-lap ARS (~2.6 s on 4 cores)
+make es
+
+# 3. Build build/libtank3d_env.so and benchmark the Python C-ABI bridge
 make bench
 
-# 2. Run PyTorch PPO training (requires torch)
-python3 train_ppo.py --num-envs 64 --total-steps 2000000
-# Or train on the fixed 3-lap circuit without domain randomization:
-python3 train_ppo.py --num-envs 64 --total-steps 2000000 --no-domain-rand
-
-# 3. Run the standalone pure-Nimony 3-lap ARS trainer (~2.5s on 4 cores)
-make es
+# 4. Optional: train via PyTorch PPO against libtank3d_env.so
+make ppo-torch
 ```
 
 ## Observation, Action & Info Layout

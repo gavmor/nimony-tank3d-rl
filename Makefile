@@ -1,7 +1,7 @@
 NIMONY ?= nimony
 PYTHON ?= python3
 
-.PHONY: all lib bench es ppo clean
+.PHONY: all lib bench es ppo-native ppo-native-n ppo-torch clean
 
 all: lib
 
@@ -20,7 +20,15 @@ es:
 	@mkdir -p build
 	$(NIMONY) c --opt:speed -r tank3d_multilap.nim
 
-ppo: lib
+ppo-native:
+	@mkdir -p build
+	$(NIMONY) c --opt:speed -r train_ppo.nim
+
+ppo-native-n:
+	@mkdir -p build
+	$(NIMONY) n --opt:speed -r train_ppo.nim
+
+ppo-torch: lib
 	$(PYTHON) train_ppo.py --num-envs 64 --total-steps 2000000
 
 clean:
