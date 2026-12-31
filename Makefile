@@ -1,7 +1,7 @@
 NIMONY ?= nimony
 PYTHON ?= python3
 
-.PHONY: all lib bench es ppo-native ppo-native-n ppo-torch clean
+.PHONY: all lib bench es ppo-native ppo-native-n ppo-torch play clean
 
 all: lib
 
@@ -30,6 +30,10 @@ ppo-native-n:
 
 ppo-torch: lib
 	$(PYTHON) train_ppo.py --num-envs 64 --total-steps 2000000
+
+play:
+	@echo "Open http://localhost:8080/play.html (or open play.html directly in any browser)"
+	$(PYTHON) -m http.server 8080
 
 clean:
 	rm -rf build nimcache __pycache__

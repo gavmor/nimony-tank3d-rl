@@ -1,0 +1,1909 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
+  <title>Nimony 3D Tank Racer — WASD + Mouse vs. PPO AI</title>
+  <style>
+    :root {
+      --background: #0b1120;
+      --card: #111827;
+      --border: rgba(148, 163, 184, 0.22);
+      --foreground: #f1f5f9;
+      --muted-foreground: #94a3b8;
+      --primary: #10b981;
+      --primary-foreground: #022c22;
+      --secondary: #1e293b;
+      --secondary-foreground: #e2e8f0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 14px;
+      background: var(--background); color: var(--foreground);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .max-w-6xl { max-width: 72rem; margin: 0 auto; }
+    .space-y-3 > * + * { margin-top: 0.75rem; }
+    .space-y-1\.5 > * + * { margin-top: 0.375rem; }
+    .space-y-1 > * + * { margin-top: 0.25rem; }
+    .bg-\[var\(--card\)\] { background: var(--card); }
+    .bg-\[var\(--background\)\] { background: var(--background); }
+    .bg-\[var\(--primary\)\] { background: var(--primary); }
+    .bg-\[var\(--secondary\)\] { background: var(--secondary); }
+    .text-\[var\(--foreground\)\] { color: var(--foreground); }
+    .text-\[var\(--muted-foreground\)\] { color: var(--muted-foreground); }
+    .text-\[var\(--primary\)\] { color: var(--primary); }
+    .text-\[var\(--primary-foreground\)\] { color: var(--primary-foreground); }
+    .text-\[var\(--secondary-foreground\)\] { color: var(--secondary-foreground); }
+    .border { border: 1px solid var(--border); }
+    .border-\[var\(--border\)\] { border-color: var(--border); }
+    .border-white\/10 { border-color: rgba(255,255,255,0.12); }
+    .border-white\/15 { border-color: rgba(255,255,255,0.16); }
+    .border-white\/20 { border-color: rgba(255,255,255,0.22); }
+    .border-sky-400\/20 { border-color: rgba(56,189,248,0.25); }
+    .border-l { border-left: 1px solid rgba(255,255,255,0.16); }
+    .rounded-xl { border-radius: 0.75rem; }
+    .rounded-lg { border-radius: 0.5rem; }
+    .rounded-md { border-radius: 0.375rem; }
+    .rounded-full { border-radius: 9999px; }
+    .rounded-sm { border-radius: 0.125rem; }
+    .rounded { border-radius: 0.25rem; }
+    .p-3 { padding: 0.75rem; } .p-4 { padding: 1rem; } .p-5 { padding: 1.25rem; } .p-2\.5 { padding: 0.625rem; }
+    .px-3 { padding-left: 0.75rem; padding-right: 0.75rem; } .px-2\.5 { padding-left: 0.625rem; padding-right: 0.625rem; } .px-2 { padding-left: 0.5rem; padding-right: 0.5rem; }
+    .py-2 { padding-top: 0.5rem; padding-bottom: 0.5rem; } .py-1\.5 { padding-top: 0.375rem; padding-bottom: 0.375rem; } .py-1 { padding-top: 0.25rem; padding-bottom: 0.25rem; } .py-0\.5 { padding-top: 0.125rem; padding-bottom: 0.125rem; }
+    .pl-2\.5 { padding-left: 0.625rem; }
+    .flex { display: flex; } .inline-flex { display: inline-flex; } .inline-block { display: inline-block; } .block { display: block; } .grid { display: grid; }
+    .flex-col { flex-direction: column; } .flex-wrap { flex-wrap: wrap; } .flex-1 { flex: 1 1 0%; } .shrink-0 { flex-shrink: 0; }
+    .items-center { align-items: center; } .items-end { align-items: flex-end; } .items-baseline { align-items: baseline; } .justify-between { justify-content: space-between; } .justify-center { justify-content: center; }
+    .gap-3 { gap: 0.75rem; } .gap-2\.5 { gap: 0.625rem; } .gap-2 { gap: 0.5rem; } .gap-1\.5 { gap: 0.375rem; } .gap-1 { gap: 0.25rem; } .gap-0\.5 { gap: 0.125rem; }
+    .grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .col-span-2 { grid-column: span 2 / span 2; }
+    .grid-cols-1 { grid-template-columns: 1fr; }
+    @media (min-width: 768px) { .md\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); } .md\:col-span-2 { grid-column: span 2 / span 2; } }
+    .relative { position: relative; } .absolute { position: absolute; } .inset-0 { inset: 0; }
+    .top-3 { top: 0.75rem; } .bottom-3 { bottom: 0.75rem; } .left-3 { left: 0.75rem; } .right-3 { right: 0.75rem; } .top-0 { top: 0; } .bottom-0 { bottom: 0; } .left-1\/2 { left: 50%; }
+    .w-full { width: 100%; } .max-w-md { max-width: 28rem; } .min-w-0 { min-width: 0; } .min-w-\[175px\] { min-width: 175px; }
+    .w-2\.5 { width: 0.625rem; } .h-2\.5 { height: 0.625rem; } .w-2 { width: 0.5rem; } .h-2 { height: 0.5rem; } .w-4 { width: 1rem; } .w-8 { width: 2rem; } .w-px { width: 1px; } .h-1\.5 { height: 0.375rem; } .h-full { height: 100%; }
+    .overflow-hidden { overflow: hidden; } .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .select-none { user-select: none; } .pointer-events-none { pointer-events: none; } .cursor-pointer { cursor: pointer; } .cursor-crosshair { cursor: crosshair; }
+    .hidden { display: none; }
+    #startOverlay.hidden, #finishOverlay.hidden, #hudWarn.hidden, #hudAiRow.hidden, #miniAiLbl.hidden { display: none !important; }
+    .text-xl { font-size: 1.25rem; } .text-lg { font-size: 1.125rem; } .text-base { font-size: 1rem; } .text-sm { font-size: 0.875rem; } .text-xs { font-size: 0.75rem; } .text-\[11px\] { font-size: 11px; }
+    .font-bold { font-weight: 700; } .font-semibold { font-weight: 600; } .font-medium { font-weight: 500; } .font-normal { font-weight: 400; }
+    .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; } .tabular-nums { font-variant-numeric: tabular-nums; }
+    .leading-tight { line-height: 1.25; } .leading-relaxed { line-height: 1.55; }
+    .text-center { text-align: center; } .text-left { text-align: left; } .text-right { text-align: right; }
+    .text-white { color: #fff; } .text-white\/85 { color: rgba(255,255,255,0.85); } .text-white\/80 { color: rgba(255,255,255,0.80); } .text-white\/70 { color: rgba(255,255,255,0.70); } .text-white\/65 { color: rgba(255,255,255,0.65); }
+    .text-emerald-400 { color: #34d399; } .text-sky-300 { color: #7dd3fc; } .text-sky-400 { color: #38bdf8; } .text-amber-300 { color: #fcd34d; } .text-amber-400 { color: #fbbf24; } .text-cyan-300 { color: #67e8f9; } .text-slate-950 { color: #020617; }
+    .bg-black\/70 { background: rgba(0,0,0,0.72); } .bg-black\/65 { background: rgba(0,0,0,0.65); } .bg-black\/60 { background: rgba(0,0,0,0.60); } .bg-black\/55 { background: rgba(0,0,0,0.55); } .bg-black\/50 { background: rgba(0,0,0,0.50); }
+    .bg-white\/15 { background: rgba(255,255,255,0.16); } .bg-white\/35 { background: rgba(255,255,255,0.35); }
+    .bg-emerald-400 { background: #34d399; } .bg-emerald-500\/20 { background: rgba(16,185,129,0.2); } .bg-sky-400 { background: #38bdf8; } .bg-sky-500\/20 { background: rgba(14,165,233,0.2); } .bg-amber-400 { background: #fbbf24; } .bg-amber-500 { background: #f59e0b; } .bg-amber-500\/85 { background: rgba(245,158,11,0.88); } .bg-cyan-400 { background: #22d3ee; }
+    .opacity-40 { opacity: 0.4; } .opacity-60 { opacity: 0.6; }
+    .backdrop-blur-sm { backdrop-filter: blur(4px); } .backdrop-blur-\[2px\] { backdrop-filter: blur(2px); }
+    .shadow-lg { box-shadow: 0 10px 15px -3px rgba(0,0,0,0.4); } .shadow-2xl { box-shadow: 0 25px 50px -12px rgba(0,0,0,0.6); }
+    button { border: 1px solid transparent; font: inherit; color: inherit; }
+    button:hover { opacity: 0.9; }
+    h1, h2, p { margin: 0; }
+    canvas:focus { outline: none; }
+    .keycap {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 1.5rem; height: 1.45rem; padding: 0 0.35rem; border-radius: 0.3rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 600;
+      border: 1px solid rgba(255,255,255,0.22); background: rgba(15,23,42,0.68); color: rgba(248,250,252,0.92);
+      transition: transform 60ms ease, background 60ms ease, border-color 60ms ease;
+    }
+    @media (min-width: 640px) { .sm\:flex { display: flex; } .sm\:w-\[160px\] { width: 160px; } .sm\:h-\[120px\] { height: 120px; } }
+    .keycap.active { background: #10b981; border-color: #6ee7b7; color: #022c22; transform: translateY(1px); }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-3 sm:p-4">
+  <div class="max-w-6xl mx-auto space-y-3 min-w-0">
+
+    <!-- Top Header & Controls -->
+    <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 flex flex-wrap items-center justify-between gap-2.5">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-2.5 h-2.5 rounded-full bg-[var(--primary)] shrink-0"></div>
+        <div class="min-w-0">
+          <h1 class="text-sm font-semibold leading-tight truncate">3D Deformable-Soil Tank Racer</h1>
+          <p class="text-xs text-[var(--muted-foreground)] truncate">6-DOF Bekker–Wong physics · Shared rutting soil · Nimony PPO rival</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+        <button id="btnMode" class="px-2.5 py-1.5 rounded-lg font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer hover:opacity-90">Mode: vs PPO AI</button>
+        <button id="btnTrack" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer hover:opacity-90">Track: Standard</button>
+        <button id="btnCam" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer hover:opacity-90">Cam: Chase (C)</button>
+        <button id="btnMouseSteer" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer hover:opacity-90">Mouse-Steer: OFF (M)</button>
+        <button id="btnReset" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer hover:opacity-90">Restart (R)</button>
+      </div>
+    </div>
+
+    <!-- Main 3D WebGL Viewport -->
+    <div id="stageWrap" class="relative w-full overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] select-none">
+      <canvas id="gl" tabindex="0" class="w-full block cursor-crosshair" style="aspect-ratio: 16 / 9.2; min-height: 360px; max-height: 620px;"></canvas>
+
+      <!-- Top-Left Live Race Telemetry -->
+      <div class="pointer-events-none absolute top-3 left-3 flex flex-col gap-1.5">
+        <div class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/65 backdrop-blur-sm text-white text-xs font-mono tabular-nums border border-white/10">
+          <span class="text-emerald-400 font-bold" id="hudPos">P1</span>
+          <span class="opacity-40">|</span>
+          <span id="hudLap">LAP 1/3</span>
+          <span class="opacity-40">|</span>
+          <span id="hudGate">GATE 0/18</span>
+          <span class="opacity-40">|</span>
+          <span id="hudTime">00:00.0</span>
+        </div>
+        <div id="hudAiRow" class="flex items-center gap-2 px-3 py-1 rounded-lg bg-black/55 backdrop-blur-sm text-sky-300 text-xs font-mono tabular-nums border border-sky-400/20">
+          <span class="inline-block w-2 h-2 rounded-full bg-sky-400"></span>
+          <span id="hudAi">PPO AI · L1 · G0/18</span>
+          <span class="opacity-40">|</span>
+          <span id="hudGap">EVEN</span>
+        </div>
+        <div id="hudWarn" class="hidden px-3 py-1 rounded-lg bg-amber-500/85 text-slate-950 text-xs font-semibold">
+          BELLY DRAG — Press F to unstick or Shift for boost!
+        </div>
+      </div>
+
+      <!-- Top-Right Live 2D Minimap -->
+      <div class="pointer-events-none absolute top-3 right-3 rounded-lg overflow-hidden border border-white/20 bg-black/65 shadow-lg">
+        <canvas id="minimap" width="160" height="120" class="block w-[144px] h-[108px] sm:w-[160px] sm:h-[120px]"></canvas>
+        <div class="px-2 py-0.5 text-[11px] font-mono text-white/80 flex items-center justify-between bg-black/70">
+          <span class="text-emerald-400">YOU</span>
+          <span id="miniAiLbl" class="text-sky-400">AI</span>
+          <span id="miniRut" class="text-amber-300">0.00m</span>
+        </div>
+      </div>
+
+      <!-- Bottom-Left Live Track & Speed Gauges -->
+      <div class="pointer-events-none absolute bottom-3 left-3 flex items-end gap-2">
+        <div class="px-3 py-2 rounded-lg bg-black/65 backdrop-blur-sm text-white font-mono text-xs border border-white/10 space-y-1.5 min-w-[175px]">
+          <div class="flex items-baseline justify-between">
+            <span class="text-[11px] text-white/65">SPEED</span>
+            <span class="text-base font-bold tabular-nums"><span id="hudSpd">0.0</span> <span class="text-[11px] font-normal text-white/70">m/s</span></span>
+          </div>
+          <div class="space-y-1">
+            <div class="flex items-center gap-1.5 text-[11px]">
+              <span class="w-4 text-white/70">L</span>
+              <div class="flex-1 h-1.5 bg-white/15 rounded overflow-hidden relative">
+                <div class="absolute left-1/2 top-0 bottom-0 w-px bg-white/35"></div>
+                <div id="barL" class="absolute top-0 bottom-0 bg-emerald-400 rounded" style="left:50%;width:0%"></div>
+              </div>
+              <span class="w-4 text-white/70 text-right">R</span>
+              <div class="flex-1 h-1.5 bg-white/15 rounded overflow-hidden relative">
+                <div class="absolute left-1/2 top-0 bottom-0 w-px bg-white/35"></div>
+                <div id="barR" class="absolute top-0 bottom-0 bg-emerald-400 rounded" style="left:50%;width:0%"></div>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 text-[11px]">
+              <span class="w-8 text-amber-300">HE</span>
+              <div class="flex-1 h-1.5 bg-white/15 rounded overflow-hidden">
+                <div id="barShell" class="h-full bg-amber-400 transition-all duration-75" style="width:100%"></div>
+              </div>
+              <span class="w-8 text-cyan-300 text-right">BST</span>
+              <div class="flex-1 h-1.5 bg-white/15 rounded overflow-hidden">
+                <div id="barBoost" class="h-full bg-cyan-400 transition-all duration-75" style="width:100%"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom-Right Live WASD + Mouse Indicator -->
+      <div class="pointer-events-none absolute bottom-3 right-3 hidden sm:flex flex-col items-end gap-1">
+        <div class="px-2.5 py-2 rounded-lg bg-black/60 backdrop-blur-sm border border-white/10 flex items-center gap-3 text-[11px] text-white/85">
+          <div class="flex flex-col items-center gap-1">
+            <span id="kcW" class="keycap">W</span>
+            <div class="flex gap-1">
+              <span id="kcA" class="keycap">A</span>
+              <span id="kcS" class="keycap">S</span>
+              <span id="kcD" class="keycap">D</span>
+            </div>
+          </div>
+          <div class="flex flex-col gap-1">
+            <div class="flex items-center gap-1.5"><span id="kcShift" class="keycap">Shift</span><span>Boost</span></div>
+            <div class="flex items-center gap-1.5"><span id="kcSpace" class="keycap">Space</span><span>Brake</span></div>
+          </div>
+          <div class="border-l border-white/15 pl-2.5 flex flex-col gap-0.5 text-[11px] text-white/80">
+            <div><strong class="text-amber-300">Mouse</strong> Aim turret</div>
+            <div><strong class="text-amber-300">L-Click</strong> Crater HE</div>
+            <div><strong class="text-sky-300">R-Drag / Wheel</strong> Orbit &amp; Zoom</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Start / Focus Overlay -->
+      <div id="startOverlay" class="absolute inset-0 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4 cursor-pointer">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 max-w-md w-full text-center space-y-3 shadow-2xl">
+          <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)]">
+            3 Laps · 18 Gates · Live Deformable Mud
+          </div>
+          <h2 class="text-lg font-bold">Click Anywhere to Take the Controls</h2>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            Drive with <strong>WASD</strong> (or Arrows), hold <strong>Shift</strong> for track boost, aim your 3D turret with the <strong>mouse</strong>, <strong>Left-Click</strong> to blast craters into the soil, and <strong>Right-Drag</strong> + scroll to orbit the camera.
+          </p>
+          <div class="grid grid-cols-2 gap-2 text-xs text-left bg-[var(--background)] border border-[var(--border)] rounded-lg p-2.5">
+            <div><span class="font-mono font-semibold text-[var(--primary)]">W / S</span> Throttle / Rev</div>
+            <div><span class="font-mono font-semibold text-[var(--primary)]">A / D</span> Track Steer</div>
+            <div><span class="font-mono font-semibold text-[var(--primary)]">L-Click</span> Fire Crater Shell</div>
+            <div><span class="font-mono font-semibold text-[var(--primary)]">R-Drag</span> Orbit Camera</div>
+            <div><span class="font-mono font-semibold text-[var(--primary)]">M</span> Mouse-Steer Assist</div>
+            <div><span class="font-mono font-semibold text-[var(--primary)]">F / R</span> Unflip / Restart</div>
+          </div>
+          <button id="btnStart" class="w-full py-2 rounded-lg font-semibold text-sm bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer hover:opacity-90">
+            Start Race vs. Nimony PPO AI
+          </button>
+        </div>
+      </div>
+
+      <!-- Finish Banner Overlay -->
+      <div id="finishOverlay" class="hidden absolute inset-0 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 max-w-md w-full text-center space-y-3 shadow-2xl">
+          <div id="finBadge" class="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-400">
+            RACE COMPLETE
+          </div>
+          <h2 id="finTitle" class="text-xl font-bold">You Beat the Nimony PPO AI!</h2>
+          <div id="finStats" class="grid grid-cols-2 gap-2 text-xs font-mono bg-[var(--background)] border border-[var(--border)] rounded-lg p-3 text-left"></div>
+          <div class="flex gap-2">
+            <button id="btnAgain" class="flex-1 py-2 rounded-lg font-semibold text-xs bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer hover:opacity-90">Race Again (R)</button>
+            <button id="btnNextTrack" class="flex-1 py-2 rounded-lg font-semibold text-xs border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer hover:opacity-90">New Random Mud</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Compact Footer / Mobile Touch Controls + Legend -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 md:col-span-2">
+        <div class="flex flex-wrap items-center gap-3 text-[var(--muted-foreground)]">
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:#84cc16"></span>You (WASD + Mouse)</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:#38bdf8"></span>Nimony PPO AI</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:#26170e"></span>Carved Rut / Crater</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:#22c55e"></span>Active Gate</span>
+        </div>
+        <span id="footStat" class="font-mono tabular-nums text-[var(--muted-foreground)]">carved 0.0 m³ · max rut 0.00 m</span>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 flex items-center justify-between gap-2">
+        <span class="text-[var(--muted-foreground)]">Quick Actions</span>
+        <div class="flex items-center gap-1.5">
+          <button id="btnUnflip" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] cursor-pointer hover:opacity-90">Unflip (F)</button>
+          <button id="btnFire" class="px-2.5 py-1 rounded-md bg-amber-500 text-slate-950 font-semibold cursor-pointer hover:opacity-90">Fire HE</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+// ============================================================================
+// 1. Embedded Nimony-Trained PPO Actor Policy (21 -> 48 -> 48 -> 2, int8 Q8)
+//    Extracted directly from build/ppo_weights.bin (18/18 gates on 3-lap soil)
+// ============================================================================
+const PPO_ACTOR_Q8_B64 = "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";
+
+const HID = 48, OBS_DIM = 21, ACT_DIM = 2;
+const PPO = (() => {
+  const bin = atob(PPO_ACTOR_Q8_B64);
+  const buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  const dv = new DataView(buf.buffer);
+  const scales = [];
+  for (let i = 0; i < 6; i++) scales.push(dv.getFloat32(i * 4, true));
+  const q = new Int8Array(buf.buffer, 24);
+  const sizes = [HID * OBS_DIM, HID, HID * HID, HID, ACT_DIM * HID, ACT_DIM];
+  const tensors = [];
+  let off = 0;
+  for (let t = 0; t < 6; t++) {
+    const out = new Float32Array(sizes[t]);
+    const sc = scales[t];
+    for (let i = 0; i < sizes[t]; i++) out[i] = q[off + i] * sc;
+    off += sizes[t];
+    tensors.push(out);
+  }
+  return {
+    W1: tensors[0], B1: tensors[1],
+    W2: tensors[2], B2: tensors[3],
+    W3: tensors[4], B3: tensors[5],
+    h1: new Float32Array(HID),
+    h2: new Float32Array(HID)
+  };
+})();
+
+function ppoAct(obs) {
+  const { W1, B1, W2, B2, W3, B3, h1, h2 } = PPO;
+  for (let h = 0; h < HID; h++) {
+    let acc = B1[h], row = h * OBS_DIM;
+    for (let j = 0; j < OBS_DIM; j++) acc += W1[row + j] * obs[j];
+    h1[h] = Math.tanh(acc);
+  }
+  for (let h = 0; h < HID; h++) {
+    let acc = B2[h], row = h * HID;
+    for (let j = 0; j < HID; j++) acc += W2[row + j] * h1[j];
+    h2[h] = Math.tanh(acc);
+  }
+  const out = [0, 0];
+  for (let a = 0; a < ACT_DIM; a++) {
+    let acc = B3[a], row = a * HID;
+    for (let j = 0; j < HID; j++) acc += W3[row + j] * h2[j];
+    out[a] = Math.tanh(acc);
+  }
+  return out;
+}
+
+// ============================================================================
+// 2. Exact 1:1 Port of tank3d_core.nim (Bekker-Wong 6-DOF + Deformable Soil)
+// ============================================================================
+const GridW = 64, GridD = 48, GridCells = GridW * GridD;
+const CellSize = 1.0, Dt = 1.0 / 30.0;
+const NumLaps = 3, NumCps = 6, TotalGates = NumLaps * NumCps;
+const GateRadius = 6.2;
+
+const Checkpoints = [
+  [48.0, 11.5],
+  [53.5, 24.0],
+  [47.0, 36.5],
+  [17.0, 36.5],
+  [10.5, 24.0],
+  [18.0, 11.5]
+];
+
+const WheelX = [-1.65, 0.0, 1.65, -1.65, 0.0, 1.65];
+const WheelZ = [-1.35, -1.35, -1.35, 1.35, 1.35, 1.35];
+const WheelRestY = -0.65, WheelRadius = 0.45, SuspRestLen = 0.72;
+
+function clampF(x, lo, hi) { return x < lo ? lo : (x > hi ? hi : x); }
+function v3(x, y, z) { return { x, y, z }; }
+function vAdd(a, b) { return { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }; }
+function vSub(a, b) { return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }; }
+function vMul(a, s) { return { x: a.x * s, y: a.y * s, z: a.z * s }; }
+function vDot(a, b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+function vCross(a, b) {
+  return {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x
+  };
+}
+function vLenSq(a) { return a.x * a.x + a.y * a.y + a.z * a.z; }
+
+function normQuat(q) {
+  const l2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+  if (l2 < 1e-12) return { x: 0, y: 0, z: 0, w: 1 };
+  const inv = 1.0 / Math.sqrt(l2);
+  return { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv };
+}
+
+function rotVec(q, v) {
+  const u = { x: q.x, y: q.y, z: q.z };
+  const t = vMul(vCross(u, v), 2.0);
+  return vAdd(vAdd(v, vMul(t, q.w)), vCross(u, t));
+}
+
+function rotVecInv(q, v) {
+  return rotVec({ x: -q.x, y: -q.y, z: -q.z, w: q.w }, v);
+}
+
+function integrateQuat(q, w, dt) {
+  const half = 0.5 * dt;
+  return normQuat({
+    x: q.x + (w.x * q.w + w.y * q.z - w.z * q.y) * half,
+    y: q.y + (w.y * q.w + w.z * q.x - w.x * q.z) * half,
+    z: q.z + (w.z * q.w + w.x * q.y - w.y * q.x) * half,
+    w: q.w + (-w.x * q.x - w.y * q.y - w.z * q.z) * half
+  });
+}
+
+function createRng(seed) {
+  let s = (seed >>> 0) || 123456789;
+  return () => {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296.0;
+  };
+}
+
+function createSoilGrid() {
+  return {
+    height: new Float32Array(GridCells),
+    baseHeight: new Float32Array(GridCells),
+    softness: new Float32Array(GridCells),
+    rutDepth: new Float32Array(GridCells),
+    scorch: new Float32Array(GridCells),
+    dirty: true
+  };
+}
+
+function initCircuit(g, rand01, domainRand) {
+  const mudShiftX = domainRand ? (rand01() - 0.5) * 8.0 : 0.0;
+  const mudShiftZ = domainRand ? (rand01() - 0.5) * 6.0 : 0.0;
+
+  for (let iz = 0; iz < GridD; iz++) {
+    for (let ix = 0; ix < GridW; ix++) {
+      const ex = (ix - 32.0) / 21.5;
+      const ez = (iz - 24.0) / 13.5;
+      const r = Math.hypot(ex, ez);
+
+      let h = 2.0 + 0.35 * Math.sin(ix * 0.13) * Math.cos(iz * 0.15);
+      if (r < 0.62) {
+        const t = (0.62 - r) / 0.62;
+        h += t * t * 3.8;
+      } else if (r > 1.24) {
+        const t = Math.min((r - 1.24) / 0.45, 1.0);
+        h += t * t * 2.4;
+      }
+
+      const trackBand = Math.exp(-((r - 0.98) * (r - 0.98)) / 0.085);
+      const emx = (ix - (50.0 + mudShiftX * 0.4)) / 7.5;
+      const emz = (iz - (24.0 + mudShiftZ)) / 8.5;
+      const eastMud = Math.exp(-(emx * emx + emz * emz));
+      const wmx = (ix - (13.5 - mudShiftX * 0.4)) / 7.5;
+      const wmz = (iz - (24.0 - mudShiftZ)) / 8.5;
+      const westMud = Math.exp(-(wmx * wmx + wmz * wmz));
+      const smx = (ix - (32.0 + mudShiftX)) / 13.0;
+      const smz = (iz - 34.5) / 4.5;
+      const southMud = Math.exp(-(smx * smx + smz * smz));
+
+      h -= 0.55 * (eastMud + westMud) + 0.40 * southMud;
+      let soft = 0.28 + 0.44 * trackBand + 0.24 * eastMud + 0.24 * westMud + 0.20 * southMud;
+      if (soft > 0.95) soft = 0.95;
+
+      const idx = iz * GridW + ix;
+      g.height[idx] = h;
+      g.baseHeight[idx] = h;
+      g.softness[idx] = soft;
+      g.rutDepth[idx] = 0.0;
+      g.scorch[idx] = 0.0;
+    }
+  }
+
+  if (domainRand) {
+    for (let rIdx = 0; rIdx < 3; rIdx++) {
+      const ang = rand01() * 2.0 * Math.PI;
+      const rad = 0.86 + rand01() * 0.26;
+      const rx = Math.floor(32.0 + Math.cos(ang) * 21.5 * rad);
+      const rz = Math.floor(24.0 + Math.sin(ang) * 13.5 * rad);
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const ix = rx + dx, iz = rz + dz;
+          if (ix >= 3 && ix < GridW - 3 && iz >= 3 && iz < GridD - 3) {
+            const idx = iz * GridW + ix;
+            const cut = 0.45 * (1.0 - Math.abs(dz) * 0.35);
+            g.height[idx] -= cut;
+            g.rutDepth[idx] += cut;
+          }
+        }
+      }
+    }
+  }
+  g.dirty = true;
+}
+
+function sampleSoil(g, wx, wz) {
+  const cx = clampF(wx / CellSize, 1.0, GridW - 3);
+  const cz = clampF(wz / CellSize, 1.0, GridD - 3);
+  const ix = Math.floor(cx), iz = Math.floor(cz);
+  const fx = cx - ix, fz = cz - iz;
+
+  const i00 = iz * GridW + ix, i10 = i00 + 1, i01 = i00 + GridW, i11 = i01 + 1;
+  const h00 = g.height[i00], h10 = g.height[i10], h01 = g.height[i01], h11 = g.height[i11];
+  const h = (h00 + (h10 - h00) * fx) * (1.0 - fz) + (h01 + (h11 - h01) * fx) * fz;
+
+  const s00 = g.softness[i00], s10 = g.softness[i10], s01 = g.softness[i01], s11 = g.softness[i11];
+  const soft = (s00 + (s10 - s00) * fx) * (1.0 - fz) + (s01 + (s11 - s01) * fx) * fz;
+
+  const r00 = g.rutDepth[i00], r10 = g.rutDepth[i10], r01 = g.rutDepth[i01], r11 = g.rutDepth[i11];
+  const rut = (r00 + (r10 - r00) * fx) * (1.0 - fz) + (r01 + (r11 - r01) * fx) * fz;
+
+  const dhdx = ((h10 - h00) * (1.0 - fz) + (h11 - h01) * fz) / CellSize;
+  const dhdz = ((h01 - h00) * (1.0 - fx) + (h11 - h10) * fx) / CellSize;
+  const invL = 1.0 / Math.sqrt(dhdx * dhdx + 1.0 + dhdz * dhdz);
+  return { h, soft, rut, n: { x: -dhdx * invL, y: invL, z: -dhdz * invL } };
+}
+
+function carveMultiPassRut(g, wx, wz, loadN, slipSpeed, soft, sideDirX, sideDirZ, stats) {
+  const ix = Math.floor(wx / CellSize + 0.5);
+  const iz = Math.floor(wz / CellSize + 0.5);
+  if (ix < 2 || ix >= GridW - 2 || iz < 2 || iz >= GridD - 2) return 0;
+
+  const idx = iz * GridW + ix;
+  const maxDepth = 0.25 + soft * 1.15;
+  const curDepth = g.baseHeight[idx] - g.height[idx];
+  if (curDepth >= maxDepth) return 0;
+
+  const pressureTerm = clampF(loadN / 11000.0, 0.0, 2.0);
+  const slipTerm = 0.40 + clampF(slipSpeed * 0.22, 0.0, 2.2);
+  const churnBoost = 1.0 + Math.min(g.rutDepth[idx] * 0.85, 0.95);
+  let delta = soft * soft * pressureTerm * slipTerm * churnBoost * 0.024;
+  if (delta < 0.0005) return 0;
+  if (curDepth + delta > maxDepth) delta = maxDepth - curDepth;
+
+  g.height[idx] -= delta;
+  g.rutDepth[idx] += delta;
+  stats.carvedTotal += delta;
+  if (g.rutDepth[idx] > stats.maxRut) stats.maxRut = g.rutDepth[idx];
+
+  const sx = sideDirX > 0.35 ? 1 : (sideDirX < -0.35 ? -1 : 0);
+  const sz = sideDirZ > 0.35 ? 1 : (sideDirZ < -0.35 ? -1 : 0);
+  const berm = delta * 0.18;
+  if (sx !== 0 || sz !== 0) {
+    g.height[(iz + sz) * GridW + (ix + sx)] += berm;
+    g.height[(iz - sz) * GridW + (ix - sx)] += berm;
+  } else {
+    g.height[(iz + 1) * GridW + ix] += berm;
+    g.height[(iz - 1) * GridW + ix] += berm;
+  }
+  if (g.softness[idx] > 0.45) {
+    g.softness[idx] = Math.min(0.98, g.softness[idx] + delta * 0.22);
+  }
+  g.dirty = true;
+  return delta;
+}
+
+function blastCrater(g, wx, wz, stats) {
+  const cx = Math.round(wx), cz = Math.round(wz);
+  const R = 3.2;
+  for (let dz = -4; dz <= 4; dz++) {
+    for (let dx = -4; dx <= 4; dx++) {
+      const ix = cx + dx, iz = cz + dz;
+      if (ix < 2 || ix >= GridW - 2 || iz < 2 || iz >= GridD - 2) continue;
+      const dist = Math.hypot(ix - wx, iz - wz);
+      const idx = iz * GridW + ix;
+      if (dist < R * 0.72) {
+        const k = 1.0 - dist / (R * 0.72);
+        const maxDepth = 0.55 + g.softness[idx] * 1.15;
+        const curDepth = g.baseHeight[idx] - g.height[idx];
+        const cut = Math.min(Math.max(0, maxDepth - curDepth), k * k * 0.75);
+        g.height[idx] -= cut;
+        g.rutDepth[idx] += cut;
+        g.softness[idx] = Math.min(0.98, g.softness[idx] + k * 0.25);
+        g.scorch[idx] = Math.min(1.0, g.scorch[idx] + k * 0.9);
+        stats.carvedTotal += cut;
+        if (g.rutDepth[idx] > stats.maxRut) stats.maxRut = g.rutDepth[idx];
+      } else if (dist < R * 1.25) {
+        const t = (dist - R * 0.72) / (R * 0.53);
+        const rim = Math.sin(t * Math.PI) * 0.24;
+        g.height[idx] += rim;
+        g.scorch[idx] = Math.min(1.0, g.scorch[idx] + 0.25 * (1 - t));
+      }
+    }
+  }
+  g.dirty = true;
+}
+
+function createTank(g, x, z, yaw = 0) {
+  const s = sampleSoil(g, x, z);
+  const hy = yaw * 0.5;
+  return {
+    pos: v3(x, s.h + 1.05, z),
+    vel: v3(0, 0, 0),
+    q: { x: 0, y: Math.sin(hy), z: 0, w: Math.cos(hy) },
+    angVel: v3(0, 0, 0),
+    leftSpin: 0,
+    rightSpin: 0,
+    bellyDrag: 0,
+    avgRutUnder: 0,
+    flipped: false,
+    turretYaw: yaw,   // world-space yaw (rad, 0 = +X, + = toward -Z)
+    turretPitch: 0.04,
+    recoil: 0,
+    gateIdx: 0,
+    finished: false,
+    finishTime: 0,
+    lapTimes: [],
+    lastLapTime: 0,
+    lCmd: 0,
+    rCmd: 0
+  };
+}
+
+function stepTank3D(g, t, leftCmd, rightCmd, boostMul, braking, stats, onMudSpray) {
+  const Mass = 4200.0, InvMass = 1.0 / Mass;
+  const InvIx = 1.0 / 3800.0, InvIy = 1.0 / 7400.0, InvIz = 1.0 / 6400.0;
+  const Gravity = 9.81;
+  const MaxTrackSpeed = 14.5 * boostMul;
+
+  const targetL = clampF(leftCmd, -1.0, 1.0) * MaxTrackSpeed;
+  const targetR = clampF(rightCmd, -1.0, 1.0) * MaxTrackSpeed;
+  t.leftSpin = t.leftSpin * 0.72 + targetL * 0.28;
+  t.rightSpin = t.rightSpin * 0.72 + targetR * 0.28;
+  t.lCmd = leftCmd;
+  t.rCmd = rightCmd;
+
+  const fwd = rotVec(t.q, v3(1, 0, 0));
+  const right = rotVec(t.q, v3(0, 0, 1));
+
+  let force = v3(0, -Mass * Gravity, 0);
+  let torque = v3(0, 0, 0);
+  let rutAccum = 0.0;
+
+  for (let wi = 0; wi < 6; wi++) {
+    const localW = v3(WheelX[wi], WheelRestY, WheelZ[wi]);
+    const rWorld = rotVec(t.q, localW);
+    const wPos = vAdd(t.pos, rWorld);
+    const wVel = vAdd(t.vel, vCross(t.angVel, rWorld));
+
+    const smp = sampleSoil(g, wPos.x, wPos.z);
+    const comp = smp.h - (wPos.y - WheelRadius);
+    if (comp > 0.0) {
+      const clampedComp = clampF(comp, 0.0, SuspRestLen + 0.55);
+      const vNorm = vDot(wVel, smp.n);
+      const soilStiff = 26000.0 * (1.0 - 0.48 * smp.soft);
+      const soilDamp = 3200.0 * (1.0 + 0.50 * smp.soft);
+      let fNorm = clampedComp * soilStiff - vNorm * soilDamp;
+      if (fNorm < 0.0) fNorm = 0.0;
+
+      let tFwd = vSub(fwd, vMul(smp.n, vDot(fwd, smp.n)));
+      const tfL = Math.sqrt(vLenSq(tFwd));
+      tFwd = tfL > 1e-4 ? vMul(tFwd, 1.0 / tfL) : v3(1, 0, 0);
+
+      let tLat = vCross(smp.n, tFwd);
+      const tlL = Math.sqrt(vLenSq(tLat));
+      tLat = tlL > 1e-4 ? vMul(tLat, 1.0 / tlL) : v3(0, 0, 1);
+
+      const vLong = vDot(wVel, tFwd);
+      const vSide = vDot(wVel, tLat);
+      const desiredV = wi < 3 ? t.leftSpin : t.rightSpin;
+      const slip = desiredV - vLong;
+
+      const rutFactor = clampF(smp.rut * 1.15, 0.0, 1.0);
+      const muLong = Math.max(0.18, 1.02 - 0.52 * smp.soft - 0.34 * rutFactor);
+      const muLat = Math.max(0.30, 1.15 - 0.45 * smp.soft);
+      const maxTract = fNorm * muLong * (boostMul > 1.01 ? 1.12 : 1.0);
+      const fDrive = clampF(slip * 2300.0 * (1.0 - 0.45 * smp.soft - 0.35 * rutFactor), -maxTract, maxTract);
+      const fLat = clampF(-vSide * 2500.0, -fNorm * muLat, fNorm * muLat);
+      const mudDrag = -vLong * (smp.soft * smp.soft * 950.0 + rutFactor * rutFactor * 1850.0);
+
+      const wf = vAdd(vAdd(vMul(smp.n, fNorm), vMul(tFwd, fDrive + mudDrag)), vMul(tLat, fLat));
+      force = vAdd(force, wf);
+      torque = vAdd(torque, vCross(rWorld, wf));
+
+      const carved = carveMultiPassRut(g, wPos.x, wPos.z, fNorm, Math.abs(slip), smp.soft, right.x, right.z, stats);
+      if (onMudSpray && carved > 0.002 && Math.abs(slip) > 1.8 && Math.random() < 0.35) {
+        onMudSpray(wPos, vSub(vMul(tFwd, -Math.sign(slip) * 2.5), v3(0, -2.2, 0)));
+      }
+      rutAccum += smp.rut;
+    }
+  }
+  t.avgRutUnder = rutAccum / 6.0;
+
+  const hull = sampleSoil(g, t.pos.x, t.pos.z);
+  const bellyPen = hull.h - (t.pos.y - 0.48);
+  if (bellyPen > 0.0) {
+    t.bellyDrag = bellyPen;
+    const bellyLift = bellyPen * 16000.0 - vDot(t.vel, hull.n) * 3500.0;
+    if (bellyLift > 0.0) force = vAdd(force, vMul(hull.n, bellyLift));
+    const dragK = (2600.0 + 4800.0 * hull.soft) * clampF(bellyPen * 2.5, 0.0, 1.6);
+    force = vSub(force, vMul(t.vel, dragK));
+    torque = vSub(torque, vMul(t.angVel, dragK * 0.45));
+  } else {
+    t.bellyDrag = 0.0;
+  }
+
+  const brakeDamp = braking ? 2600.0 : 150.0;
+  force = vSub(force, vMul(t.vel, brakeDamp));
+  torque = vSub(torque, vMul(t.angVel, braking ? 2400.0 : 920.0));
+
+  t.vel = vAdd(t.vel, vMul(force, InvMass * Dt));
+  const spd2 = vLenSq(t.vel);
+  const maxSpd = 16.0 * boostMul;
+  if (spd2 > maxSpd * maxSpd) t.vel = vMul(t.vel, maxSpd / Math.sqrt(spd2));
+
+  const localTau = rotVecInv(t.q, torque);
+  const localAlpha = v3(localTau.x * InvIx, localTau.y * InvIy, localTau.z * InvIz);
+  const worldAlpha = rotVec(t.q, localAlpha);
+  t.angVel = vAdd(t.angVel, vMul(worldAlpha, Dt));
+  const w2 = vLenSq(t.angVel);
+  if (w2 > 25.0) t.angVel = vMul(t.angVel, 5.0 / Math.sqrt(w2));
+
+  t.pos = vAdd(t.pos, vMul(t.vel, Dt));
+  t.q = integrateQuat(t.q, t.angVel, Dt);
+  t.pos.x = clampF(t.pos.x, 3.0, GridW - 4);
+  t.pos.z = clampF(t.pos.z, 3.0, GridD - 4);
+
+  const newUp = rotVec(t.q, v3(0, 1, 0));
+  t.flipped = newUp.y < 0.25;
+  t.recoil = Math.max(0, t.recoil - Dt * 3.2);
+}
+
+function buildObs(g, tank) {
+  const obs = new Float32Array(OBS_DIM);
+  const fwd = rotVec(tank.q, v3(1, 0, 0));
+  const up = rotVec(tank.q, v3(0, 1, 0));
+  const right = rotVec(tank.q, v3(0, 0, 1));
+
+  const cp0 = tank.gateIdx % NumCps;
+  const cp1 = (tank.gateIdx + 1) % NumCps;
+  const gx0 = Checkpoints[cp0][0] - tank.pos.x, gz0 = Checkpoints[cp0][1] - tank.pos.z;
+  const d0 = Math.hypot(gx0, gz0);
+  const inv0 = d0 > 1e-4 ? 1.0 / d0 : 0.0;
+  const dir0 = v3(gx0 * inv0, 0, gz0 * inv0);
+
+  const gx1 = Checkpoints[cp1][0] - tank.pos.x, gz1 = Checkpoints[cp1][1] - tank.pos.z;
+  const d1 = Math.hypot(gx1, gz1);
+  const inv1 = d1 > 1e-4 ? 1.0 / d1 : 0.0;
+  const dir1 = v3(gx1 * inv1, 0, gz1 * inv1);
+
+  obs[0] = clampF(vDot(tank.vel, fwd) / 11.0, -2, 2);
+  obs[1] = clampF(vDot(tank.vel, right) / 6.0, -2, 2);
+  obs[2] = clampF(vDot(tank.vel, up) / 6.0, -2, 2);
+  obs[3] = fwd.y;
+  obs[4] = right.y;
+  obs[5] = clampF(vDot(tank.angVel, up) / 2.2, -2, 2);
+  obs[6] = vDot(dir0, fwd);
+  obs[7] = vDot(dir0, right);
+  obs[8] = clampF(d0 / 35.0, 0, 1.5);
+  obs[9] = vDot(dir1, fwd);
+  obs[10] = vDot(dir1, right);
+
+  let hfx = fwd.x, hfz = fwd.z;
+  const hfl = Math.hypot(hfx, hfz);
+  if (hfl > 1e-4) { hfx /= hfl; hfz /= hfl; } else { hfx = 1; hfz = 0; }
+  const hrx = -hfz, hrz = hfx;
+
+  const base = sampleSoil(g, tank.pos.x, tank.pos.z);
+  const latOffs = [-4.2, 0.0, 4.2];
+  for (let j = 0; j < 3; j++) {
+    const s1 = sampleSoil(g, tank.pos.x + hfx * 6.5 + hrx * latOffs[j], tank.pos.z + hfz * 6.5 + hrz * latOffs[j]);
+    obs[11 + j] = s1.soft;
+    obs[14 + j] = clampF(s1.rut * 1.6, 0, 2);
+    const s2 = sampleSoil(g, tank.pos.x + hfx * 11.5 + hrx * (latOffs[j] * 1.35), tank.pos.z + hfz * 11.5 + hrz * (latOffs[j] * 1.35));
+    obs[17 + j] = clampF((s2.h - base.h) * 0.45, -2, 2);
+  }
+  obs[20] = clampF(tank.bellyDrag * 2.0, 0, 2);
+  return obs;
+}
+
+// ============================================================================
+// 3. Zero-Dependency WebGL 3D Renderer
+// ============================================================================
+const cv = document.getElementById('gl');
+const gl = cv.getContext('webgl', { antialias: true, alpha: false });
+const miniCv = document.getElementById('minimap');
+const miniCtx = miniCv.getContext('2d');
+
+function mat4Persp(fovy, asp, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return new Float32Array([f/asp,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,2*far*near*nf,0]);
+}
+function mat4LookAt(e, c, u) {
+  let zx = e[0]-c[0], zy = e[1]-c[1], zz = e[2]-c[2];
+  let l = Math.hypot(zx,zy,zz) || 1; zx/=l; zy/=l; zz/=l;
+  let xx = u[1]*zz - u[2]*zy, xy = u[2]*zx - u[0]*zz, xz = u[0]*zy - u[1]*zx;
+  l = Math.hypot(xx,xy,xz) || 1; xx/=l; xy/=l; xz/=l;
+  let yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+  return new Float32Array([
+    xx, yx, zx, 0,  xy, yy, zy, 0,  xz, yz, zz, 0,
+    -(xx*e[0]+xy*e[1]+xz*e[2]),
+    -(yx*e[0]+yy*e[1]+yz*e[2]),
+    -(zx*e[0]+zy*e[1]+zz*e[2]), 1
+  ]);
+}
+function mat4Mul(a, b) {
+  const o = new Float32Array(16);
+  for (let i=0;i<4;i++) for (let j=0;j<4;j++)
+    o[j*4+i] = a[i]*b[j*4] + a[4+i]*b[j*4+1] + a[8+i]*b[j*4+2] + a[12+i]*b[j*4+3];
+  return o;
+}
+function mat4FromQuatPos(q, p) {
+  const x = q.x, y = q.y, z = q.z, w = q.w;
+  const x2=x+x, y2=y+y, z2=z+z;
+  const xx=x*x2, xy=x*y2, xz=x*z2, yy=y*y2, yz=y*z2, zz=z*z2;
+  const wx=w*x2, wy=w*y2, wz=w*z2;
+  return new Float32Array([
+    1-(yy+zz), xy+wz, xz-wy, 0,
+    xy-wz, 1-(xx+zz), yz+wx, 0,
+    xz+wy, yz-wx, 1-(xx+yy), 0,
+    p.x, p.y, p.z, 1
+  ]);
+}
+function mat4Translate(x, y, z) {
+  return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1]);
+}
+function mat4RotY(rad) {
+  const c = Math.cos(rad), s = Math.sin(rad);
+  return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]);
+}
+function mat4RotZ(rad) {
+  const c = Math.cos(rad), s = Math.sin(rad);
+  return new Float32Array([c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1]);
+}
+function mat4Scale(sx, sy, sz) {
+  return new Float32Array([sx,0,0,0, 0,sy,0,0, 0,0,sz,0, 0,0,0,1]);
+}
+function mat4Invert(m) {
+  const inv = new Float32Array(16);
+  inv[0] = m[5]*m[10]*m[15]-m[5]*m[11]*m[14]-m[9]*m[6]*m[15]+m[9]*m[7]*m[14]+m[13]*m[6]*m[11]-m[13]*m[7]*m[10];
+  inv[4] = -m[4]*m[10]*m[15]+m[4]*m[11]*m[14]+m[8]*m[6]*m[15]-m[8]*m[7]*m[14]-m[12]*m[6]*m[11]+m[12]*m[7]*m[10];
+  inv[8] = m[4]*m[9]*m[15]-m[4]*m[11]*m[13]-m[8]*m[5]*m[15]+m[8]*m[7]*m[13]+m[12]*m[5]*m[11]-m[12]*m[7]*m[9];
+  inv[12] = -m[4]*m[9]*m[14]+m[4]*m[10]*m[13]+m[8]*m[5]*m[14]-m[8]*m[6]*m[13]-m[12]*m[5]*m[10]+m[12]*m[6]*m[9];
+  inv[1] = -m[1]*m[10]*m[15]+m[1]*m[11]*m[14]+m[9]*m[2]*m[15]-m[9]*m[3]*m[14]-m[13]*m[2]*m[11]+m[13]*m[3]*m[10];
+  inv[5] = m[0]*m[10]*m[15]-m[0]*m[11]*m[14]-m[8]*m[2]*m[15]+m[8]*m[3]*m[14]+m[12]*m[2]*m[11]-m[12]*m[3]*m[10];
+  inv[9] = -m[0]*m[9]*m[15]+m[0]*m[11]*m[13]+m[8]*m[1]*m[15]-m[8]*m[3]*m[13]-m[12]*m[1]*m[11]+m[12]*m[3]*m[9];
+  inv[13] = m[0]*m[9]*m[14]-m[0]*m[10]*m[13]-m[8]*m[1]*m[14]+m[8]*m[2]*m[13]+m[12]*m[1]*m[10]-m[12]*m[2]*m[9];
+  inv[2] = m[1]*m[6]*m[15]-m[1]*m[7]*m[14]-m[5]*m[2]*m[15]+m[5]*m[3]*m[14]+m[13]*m[2]*m[7]-m[13]*m[3]*m[6];
+  inv[6] = -m[0]*m[6]*m[15]+m[0]*m[7]*m[14]+m[4]*m[2]*m[15]-m[4]*m[3]*m[14]-m[12]*m[2]*m[7]+m[12]*m[3]*m[6];
+  inv[10] = m[0]*m[5]*m[15]-m[0]*m[7]*m[13]-m[4]*m[1]*m[15]+m[4]*m[3]*m[13]+m[12]*m[1]*m[7]-m[12]*m[3]*m[5];
+  inv[14] = -m[0]*m[5]*m[14]+m[0]*m[6]*m[13]+m[4]*m[1]*m[14]-m[4]*m[2]*m[13]-m[12]*m[1]*m[6]+m[12]*m[2]*m[5];
+  inv[3] = -m[1]*m[6]*m[11]+m[1]*m[7]*m[10]+m[5]*m[2]*m[11]-m[5]*m[3]*m[10]-m[9]*m[2]*m[7]+m[9]*m[3]*m[6];
+  inv[7] = m[0]*m[6]*m[11]-m[0]*m[7]*m[10]-m[4]*m[2]*m[11]+m[4]*m[3]*m[10]+m[8]*m[2]*m[7]-m[8]*m[3]*m[6];
+  inv[11] = -m[0]*m[5]*m[11]+m[0]*m[7]*m[9]+m[4]*m[1]*m[11]-m[4]*m[3]*m[9]-m[8]*m[1]*m[7]+m[8]*m[3]*m[5];
+  inv[15] = m[0]*m[5]*m[10]-m[0]*m[6]*m[9]-m[4]*m[1]*m[10]+m[4]*m[2]*m[9]+m[8]*m[1]*m[6]-m[8]*m[2]*m[5];
+  let det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+  if (Math.abs(det) < 1e-12) return null;
+  det = 1.0 / det;
+  for (let i = 0; i < 16; i++) inv[i] *= det;
+  return inv;
+}
+
+const VS = `
+attribute vec3 aPos;
+attribute vec3 aNorm;
+attribute vec3 aCol;
+uniform mat4 uMVP;
+uniform mat4 uModel;
+varying vec3 vNorm;
+varying vec3 vCol;
+varying vec3 vWPos;
+void main() {
+  vec4 wp = uModel * vec4(aPos, 1.0);
+  vWPos = wp.xyz;
+  vNorm = normalize(mat3(uModel) * aNorm);
+  vCol = aCol;
+  gl_Position = uMVP * vec4(aPos, 1.0);
+}`;
+const FS = `
+precision mediump float;
+varying vec3 vNorm;
+varying vec3 vCol;
+varying vec3 vWPos;
+uniform float uGridOn;
+uniform float uEmissive;
+uniform vec3 uFogCol;
+uniform vec3 uCamPos;
+void main() {
+  vec3 L = normalize(vec3(0.45, 0.85, 0.35));
+  float ndl = max(dot(normalize(vNorm), L), 0.0);
+  float hemi = mix(0.42 + 0.58 * ndl, 1.0, uEmissive);
+  vec3 col = vCol * hemi;
+  if (uGridOn > 0.5) {
+    vec2 g = abs(fract(vWPos.xz * 0.5 - 0.5) - 0.5);
+    float line = smoothstep(0.035, 0.0, min(g.x, g.y));
+    col = mix(col, col * 0.82, line * 0.28);
+  }
+  float dist = length(vWPos - uCamPos);
+  float fog = clamp((dist - 55.0) / 85.0, 0.0, 0.65);
+  col = mix(col, uFogCol, fog);
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+function compileShader(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+
+const locPos = gl.getAttribLocation(prog, 'aPos');
+const locNorm = gl.getAttribLocation(prog, 'aNorm');
+const locCol = gl.getAttribLocation(prog, 'aCol');
+const uMVP = gl.getUniformLocation(prog, 'uMVP');
+const uModel = gl.getUniformLocation(prog, 'uModel');
+const uGridOn = gl.getUniformLocation(prog, 'uGridOn');
+const uEmissive = gl.getUniformLocation(prog, 'uEmissive');
+const uFogCol = gl.getUniformLocation(prog, 'uFogCol');
+const uCamPos = gl.getUniformLocation(prog, 'uCamPos');
+
+function appendBox(arr, cx, cy, cz, hx, hy, hz, r, g, b) {
+  const faces = [
+    [[1,0,0],  [[hx,-hy,-hz],[hx,hy,-hz],[hx,hy,hz],[hx,-hy,hz]]],
+    [[-1,0,0], [[-hx,-hy,hz],[-hx,hy,hz],[-hx,hy,-hz],[-hx,-hy,-hz]]],
+    [[0,1,0],  [[-hx,hy,-hz],[-hx,hy,hz],[hx,hy,hz],[hx,hy,-hz]]],
+    [[0,-1,0], [[-hx,-hy,hz],[-hx,-hy,-hz],[hx,-hy,-hz],[hx,-hy,hz]]],
+    [[0,0,1],  [[-hx,-hy,hz],[hx,-hy,hz],[hx,hy,hz],[-hx,hy,hz]]],
+    [[0,0,-1], [[hx,-hy,-hz],[-hx,-hy,-hz],[-hx,hy,-hz],[hx,hy,-hz]]]
+  ];
+  for (const [n, v] of faces) {
+    for (const p of [v[0],v[1],v[2], v[0],v[2],v[3]]) {
+      arr.push(p[0]+cx, p[1]+cy, p[2]+cz, n[0], n[1], n[2], r, g, b);
+    }
+  }
+}
+
+function makeBuf(verts) {
+  const b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+  return { buf: b, count: verts.length / 9 };
+}
+
+function makeHullMesh(hullRgb, stripeRgb) {
+  const v = [];
+  // Left & right tracks + dark sprockets
+  appendBox(v, 0.0, -0.58, -1.35, 2.08, 0.42, 0.34, 0.14, 0.15, 0.17);
+  appendBox(v, 0.0, -0.58,  1.35, 2.08, 0.42, 0.34, 0.14, 0.15, 0.17);
+  // Main chassis hull
+  appendBox(v, 0.0,  0.04,  0.00, 2.15, 0.40, 1.12, hullRgb[0], hullRgb[1], hullRgb[2]);
+  // Front glacis / racing stripe + warm headlights
+  appendBox(v, 1.25, 0.46,  0.00, 0.72, 0.05, 0.36, stripeRgb[0], stripeRgb[1], stripeRgb[2]);
+  appendBox(v, 2.14, 0.16, -0.72, 0.08, 0.10, 0.16, 1.0, 0.94, 0.65);
+  appendBox(v, 2.14, 0.16,  0.72, 0.08, 0.10, 0.16, 1.0, 0.94, 0.65);
+  // Rear engine deck vents
+  appendBox(v, -1.35, 0.46, 0.00, 0.55, 0.05, 0.72, 0.18, 0.20, 0.22);
+  return makeBuf(v);
+}
+
+function makeTurretMesh(turRgb, accentRgb) {
+  const v = [];
+  appendBox(v, -0.15, 0.0, 0.0, 0.98, 0.32, 0.78, turRgb[0], turRgb[1], turRgb[2]);
+  appendBox(v, -0.35, 0.36, -0.22, 0.26, 0.09, 0.26, accentRgb[0], accentRgb[1], accentRgb[2]);
+  return makeBuf(v);
+}
+
+function makeBarrelMesh() {
+  const v = [];
+  appendBox(v, 1.55, 0.02, 0.0, 1.25, 0.10, 0.10, 0.22, 0.26, 0.28);
+  appendBox(v, 2.75, 0.02, 0.0, 0.18, 0.14, 0.14, 0.14, 0.16, 0.18);
+  return makeBuf(v);
+}
+
+const humanHullMesh = makeHullMesh([0.36, 0.55, 0.23], [0.85, 0.95, 0.25]);
+const humanTurretMesh = makeTurretMesh([0.46, 0.67, 0.29], [0.95, 0.78, 0.18]);
+const aiHullMesh = makeHullMesh([0.16, 0.44, 0.68], [0.35, 0.85, 0.98]);
+const aiTurretMesh = makeTurretMesh([0.22, 0.56, 0.82], [0.55, 0.92, 1.0]);
+const barrelMesh = makeBarrelMesh();
+
+function makeGateMesh(r, g, b, active) {
+  const v = [];
+  const h = active ? 3.2 : 1.7;
+  const w = active ? 3.4 : 2.2;
+  appendBox(v, 0, h, -w, 0.20, h, 0.20, r, g, b);
+  appendBox(v, 0, h,  w, 0.20, h, 0.20, r, g, b);
+  if (active) {
+    appendBox(v, 0, h * 2 - 0.35, 0, 0.16, 0.35, w + 0.2, r, g, b);
+  }
+  return makeBuf(v);
+}
+const activeGateMesh = makeGateMesh(0.14, 0.92, 0.46, true);
+const idleGateMesh = makeGateMesh(0.85, 0.68, 0.22, false);
+const aiGateMesh = makeGateMesh(0.22, 0.74, 0.97, false);
+
+function makeReticleMesh() {
+  const v = [];
+  const segs = 24, rIn = 0.85, rOut = 1.15;
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
+    const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+    const pts = [
+      [c0*rIn, 0.18, s0*rIn], [c0*rOut, 0.18, s0*rOut], [c1*rOut, 0.18, s1*rOut],
+      [c0*rIn, 0.18, s0*rIn], [c1*rOut, 0.18, s1*rOut], [c1*rIn, 0.18, s1*rIn]
+    ];
+    for (const p of pts) v.push(p[0], p[1], p[2], 0, 1, 0, 1.0, 0.80, 0.18);
+  }
+  appendBox(v, 0, 0.18, 0, 0.16, 0.04, 0.16, 1.0, 0.45, 0.15);
+  return makeBuf(v);
+}
+const reticleMesh = makeReticleMesh();
+
+const shellMesh = (() => {
+  const v = [];
+  appendBox(v, 0, 0, 0, 0.35, 0.18, 0.18, 1.0, 0.82, 0.25);
+  return makeBuf(v);
+})();
+
+const particleMesh = (() => {
+  const v = [];
+  appendBox(v, 0, 0, 0, 0.18, 0.18, 0.18, 0.42, 0.29, 0.17);
+  return makeBuf(v);
+})();
+
+const blastMesh = (() => {
+  const v = [];
+  appendBox(v, 0, 0, 0, 0.45, 0.45, 0.45, 1.0, 0.55, 0.12);
+  return makeBuf(v);
+})();
+
+// Terrain GPU buffers
+const terrVerts = new Float32Array(GridW * GridD * 9);
+const terrIdx = (() => {
+  const arr = [];
+  for (let z = 0; z < GridD - 1; z++) {
+    for (let x = 0; x < GridW - 1; x++) {
+      const i00 = z * GridW + x, i10 = i00 + 1, i01 = i00 + GridW, i11 = i01 + 1;
+      arr.push(i00, i01, i10, i10, i01, i11);
+    }
+  }
+  return new Uint16Array(arr);
+})();
+const terrVbo = gl.createBuffer();
+const terrIbo = gl.createBuffer();
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, terrIbo);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, terrIdx, gl.STATIC_DRAW);
+
+function rebuildTerrainMesh(g) {
+  for (let z = 0; z < GridD; z++) {
+    for (let x = 0; x < GridW; x++) {
+      const i = z * GridW + x;
+      const h = g.height[i];
+      const hL = g.height[z * GridW + Math.max(0, x - 1)];
+      const hR = g.height[z * GridW + Math.min(GridW - 1, x + 1)];
+      const hD = g.height[Math.max(0, z - 1) * GridW + x];
+      const hU = g.height[Math.min(GridD - 1, z + 1) * GridW + x];
+      let nx = hL - hR, ny = 2.0, nz = hD - hU;
+      const inv = 1.0 / Math.hypot(nx, ny, nz);
+      nx *= inv; ny *= inv; nz *= inv;
+
+      const s = g.softness[i];
+      const rut = Math.min(g.rutDepth[i] * 1.35, 1.0);
+      const berm = Math.max(0, (h - g.baseHeight[i]) * 2.5);
+      const sc = g.scorch[i];
+
+      let r = 0.34 * (1 - s) + 0.30 * s;
+      let gg = 0.51 * (1 - s) + 0.21 * s;
+      let b = 0.25 * (1 - s) + 0.13 * s;
+
+      if (rut > 0.01) {
+        r = r * (1 - rut * 0.65) + 0.09 * rut;
+        gg = gg * (1 - rut * 0.72) + 0.05 * rut;
+        b = b * (1 - rut * 0.72) + 0.03 * rut;
+      }
+      if (berm > 0.02) {
+        const k = Math.min(berm, 1.0);
+        r = r * (1 - k * 0.42) + 0.54 * k * 0.42;
+        gg = gg * (1 - k * 0.42) + 0.37 * k * 0.42;
+        b = b * (1 - k * 0.42) + 0.21 * k * 0.42;
+      }
+      if (sc > 0.01) {
+        r = r * (1 - sc * 0.75) + 0.07 * sc;
+        gg = gg * (1 - sc * 0.75) + 0.06 * sc;
+        b = b * (1 - sc * 0.75) + 0.06 * sc;
+      }
+      const o = i * 9;
+      terrVerts[o] = x; terrVerts[o + 1] = h; terrVerts[o + 2] = z;
+      terrVerts[o + 3] = nx; terrVerts[o + 4] = ny; terrVerts[o + 5] = nz;
+      terrVerts[o + 6] = r; terrVerts[o + 7] = gg; terrVerts[o + 8] = b;
+    }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, terrVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, terrVerts, gl.DYNAMIC_DRAW);
+  g.dirty = false;
+}
+
+function bindAttribs() {
+  gl.enableVertexAttribArray(locPos);
+  gl.enableVertexAttribArray(locNorm);
+  gl.enableVertexAttribArray(locCol);
+  gl.vertexAttribPointer(locPos, 3, gl.FLOAT, false, 36, 0);
+  gl.vertexAttribPointer(locNorm, 3, gl.FLOAT, false, 36, 12);
+  gl.vertexAttribPointer(locCol, 3, gl.FLOAT, false, 36, 24);
+}
+
+function drawMesh(mesh, vp, model, emissive = 0.0) {
+  gl.uniformMatrix4fv(uModel, false, model);
+  gl.uniformMatrix4fv(uMVP, false, mat4Mul(vp, model));
+  gl.uniform1f(uGridOn, 0.0);
+  gl.uniform1f(uEmissive, emissive);
+  gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buf);
+  bindAttribs();
+  gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+}
+
+// ============================================================================
+// 4. Game State, Controls (WASD + Mouse) & Simulation Loop
+// ============================================================================
+const MODES = ['vs_ai', 'solo', 'spectate'];
+const MODE_LABELS = { vs_ai: 'Mode: vs PPO AI', solo: 'Mode: Solo Trial', spectate: 'Mode: Watch AI' };
+const CAMS = ['chase', 'gunner', 'overview'];
+const CAM_LABELS = { chase: 'Cam: Chase (C)', gunner: 'Cam: Gunner (C)', overview: 'Cam: Overview (C)' };
+
+let modeIdx = 0;
+let camIdx = 0;
+let domainRand = 0;
+let trackSeed = 101;
+let mouseSteer = false;
+let started = false;
+
+let grid = createSoilGrid();
+let stats = { carvedTotal: 0, maxRut: 0 };
+let human = null;
+let ai = null;
+let raceTime = 0;
+let shellCooldown = 0;
+let boostEnergy = 1.0;
+let shells = [];
+let particles = [];
+let aimWorld = v3(40, 2, 11.5);
+let mouseNdcX = 0, mouseNdcY = 0, hasMouse = false;
+
+// Camera orbit offsets
+let orbitYawOff = 0.0;
+let orbitPitch = 0.36;
+let chaseDist = 13.5;
+let overYaw = -1.42, overPitch = 0.80, overDist = 52;
+let dragging = false, lastMX = 0, lastMY = 0;
+let lastVP = null, lastCamPos = [32, 20, 40];
+
+// Sky theme colors
+let skyCol = [0.09, 0.13, 0.19];
+function syncTheme() {
+  const isLight = document.documentElement.classList.contains('light');
+  skyCol = isLight ? [0.76, 0.86, 0.94] : [0.08, 0.12, 0.18];
+}
+syncTheme();
+window.addEventListener('themechange', syncTheme);
+
+const keys = {};
+function updateKeyCaps() {
+  const set = (id, on) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('active', !!on);
+  };
+  set('kcW', keys['KeyW'] || keys['ArrowUp']);
+  set('kcS', keys['KeyS'] || keys['ArrowDown']);
+  set('kcA', keys['KeyA'] || keys['ArrowLeft']);
+  set('kcD', keys['KeyD'] || keys['ArrowRight']);
+  set('kcShift', keys['ShiftLeft'] || keys['ShiftRight']);
+  set('kcSpace', keys['Space']);
+}
+
+function resetRace(newSeed = false) {
+  if (newSeed) trackSeed = (trackSeed * 1664525 + 1013904223) >>> 0;
+  const rng = createRng(trackSeed);
+  initCircuit(grid, rng, domainRand);
+  stats = { carvedTotal: 0, maxRut: 0 };
+
+  const mode = MODES[modeIdx];
+  if (mode === 'vs_ai') {
+    human = createTank(grid, 30.5, 8.8, 0);
+    ai = createTank(grid, 29.5, 12.8, 0);
+  } else if (mode === 'solo') {
+    human = createTank(grid, 30.0, 10.5, 0);
+    ai = null;
+  } else {
+    human = null;
+    ai = createTank(grid, 30.0, 10.5, 0);
+  }
+
+  raceTime = 0;
+  shellCooldown = 0;
+  boostEnergy = 1.0;
+  shells = [];
+  particles = [];
+  orbitYawOff = 0;
+  document.getElementById('finishOverlay').classList.add('hidden');
+  rebuildTerrainMesh(grid);
+  updateModeUI();
+}
+
+function updateModeUI() {
+  const mode = MODES[modeIdx];
+  document.getElementById('btnMode').textContent = MODE_LABELS[mode];
+  document.getElementById('btnTrack').textContent = domainRand ? 'Track: Random Mud' : 'Track: Standard';
+  document.getElementById('btnCam').textContent = CAM_LABELS[CAMS[camIdx]];
+  document.getElementById('btnMouseSteer').textContent = `Mouse-Steer: ${mouseSteer ? 'ON' : 'OFF'} (M)`;
+  document.getElementById('hudAiRow').classList.toggle('hidden', mode === 'solo');
+  document.getElementById('miniAiLbl').classList.toggle('hidden', mode === 'solo');
+}
+
+function spawnParticles(pos, baseVel, count, blast = false) {
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      pos: v3(pos.x, pos.y + 0.15, pos.z),
+      vel: v3(
+        baseVel.x + (Math.random() - 0.5) * (blast ? 11 : 3.5),
+        Math.abs(baseVel.y) + Math.random() * (blast ? 9 : 2.8),
+        baseVel.z + (Math.random() - 0.5) * (blast ? 11 : 3.5)
+      ),
+      life: blast ? 0.65 + Math.random() * 0.45 : 0.35 + Math.random() * 0.25,
+      maxLife: blast ? 1.0 : 0.6,
+      blast
+    });
+  }
+}
+
+function fireShell() {
+  if (!human || !started || shellCooldown > 0 || human.finished) return;
+  shellCooldown = 1.4;
+  human.recoil = 1.0;
+
+  const dirX = Math.cos(human.turretYaw) * Math.cos(human.turretPitch);
+  const dirY = Math.sin(human.turretPitch);
+  const dirZ = -Math.sin(human.turretYaw) * Math.cos(human.turretPitch);
+  const dir = v3(dirX, dirY, dirZ);
+
+  const turretBase = vAdd(human.pos, rotVec(human.q, v3(-0.15, 0.72, 0)));
+  const muzzle = vAdd(turretBase, vMul(dir, 2.8));
+  const speed = 34.0;
+  shells.push({
+    pos: muzzle,
+    vel: vAdd(vMul(dir, speed), vMul(human.vel, 0.35)),
+    life: 2.8
+  });
+  // Slight hull kickback recoil
+  human.vel = vSub(human.vel, vMul(dir, 0.45));
+  spawnParticles(muzzle, vMul(dir, 5.0), 8, true);
+}
+
+function unflipHuman() {
+  if (!human) return;
+  const s = sampleSoil(grid, human.pos.x, human.pos.z);
+  const fwd = rotVec(human.q, v3(1, 0, 0));
+  const yaw = Math.atan2(-fwd.z, fwd.x);
+  human.pos.y = Math.max(human.pos.y + 0.75, s.h + 1.25);
+  human.q = { x: 0, y: Math.sin(yaw * 0.5), z: 0, w: Math.cos(yaw * 0.5) };
+  human.angVel = v3(0, 0, 0);
+  human.vel.y = 1.5;
+  human.flipped = false;
+}
+
+function angleDiff(target, cur) {
+  let d = target - cur;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function raycastSoil(ndcX, ndcY) {
+  if (!lastVP) return null;
+  const invVP = mat4Invert(lastVP);
+  if (!invVP) return null;
+  const unproj = (z) => {
+    const x = invVP[0]*ndcX + invVP[4]*ndcY + invVP[8]*z + invVP[12];
+    const y = invVP[1]*ndcX + invVP[5]*ndcY + invVP[9]*z + invVP[13];
+    const w = invVP[3]*ndcX + invVP[7]*ndcY + invVP[11]*z + invVP[15];
+    const zz = invVP[2]*ndcX + invVP[6]*ndcY + invVP[10]*z + invVP[14];
+    return v3(x / w, y / w, zz / w);
+  };
+  const p0 = unproj(-1.0);
+  const p1 = unproj(1.0);
+  let rd = vSub(p1, p0);
+  const len = Math.sqrt(vLenSq(rd));
+  if (len < 1e-6) return null;
+  rd = vMul(rd, 1.0 / len);
+
+  // Raymarch against heightfield
+  let prevT = 0, prevDiff = 1;
+  for (let t = 1.5; t < 130.0; t += 1.0) {
+    const px = p0.x + rd.x * t, py = p0.y + rd.y * t, pz = p0.z + rd.z * t;
+    if (px < 0 || px > GridW - 1 || pz < 0 || pz > GridD - 1) continue;
+    const h = sampleSoil(grid, px, pz).h;
+    const diff = py - h;
+    if (diff <= 0) {
+      const f = prevDiff / (prevDiff - diff + 1e-6);
+      const hitT = prevT + f * (t - prevT);
+      const hx = clampF(p0.x + rd.x * hitT, 2, GridW - 3);
+      const hz = clampF(p0.z + rd.z * hitT, 2, GridD - 3);
+      return v3(hx, sampleSoil(grid, hx, hz).h, hz);
+    }
+    prevT = t;
+    prevDiff = diff;
+  }
+  // Fallback ground plane y = 2.0
+  if (Math.abs(rd.y) > 1e-4) {
+    const t = (2.0 - p0.y) / rd.y;
+    if (t > 0 && t < 150) {
+      const hx = clampF(p0.x + rd.x * t, 2, GridW - 3);
+      const hz = clampF(p0.z + rd.z * t, 2, GridD - 3);
+      return v3(hx, sampleSoil(grid, hx, hz).h, hz);
+    }
+  }
+  return null;
+}
+
+function resolveTankCollision(a, b) {
+  if (!a || !b) return;
+  const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z;
+  const d = Math.hypot(dx, dz);
+  const minDist = 3.1;
+  if (d > 1e-4 && d < minDist) {
+    const nx = dx / d, nz = dz / d;
+    const pen = minDist - d;
+    a.pos.x -= nx * pen * 0.5; a.pos.z -= nz * pen * 0.5;
+    b.pos.x += nx * pen * 0.5; b.pos.z += nz * pen * 0.5;
+    const rvx = b.vel.x - a.vel.x, rvz = b.vel.z - a.vel.z;
+    const vn = rvx * nx + rvz * nz;
+    if (vn < 0) {
+      const imp = -vn * 0.65;
+      a.vel.x -= nx * imp; a.vel.z -= nz * imp;
+      b.vel.x += nx * imp; b.vel.z += nz * imp;
+    }
+  }
+}
+
+function checkGateProgress(tank, isHuman) {
+  if (!tank || tank.finished) return;
+  const cp = tank.gateIdx % NumCps;
+  const dx = Checkpoints[cp][0] - tank.pos.x;
+  const dz = Checkpoints[cp][1] - tank.pos.z;
+  if (Math.hypot(dx, dz) < GateRadius) {
+    tank.gateIdx++;
+    if (tank.gateIdx % NumCps === 0) {
+      tank.lapTimes.push(raceTime - tank.lastLapTime);
+      tank.lastLapTime = raceTime;
+    }
+    if (tank.gateIdx >= TotalGates) {
+      tank.finished = true;
+      tank.finishTime = raceTime;
+      if (isHuman) showFinishScreen();
+    }
+  }
+}
+
+function fmtTime(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec - m * 60;
+  return `${String(m).padStart(2, '0')}:${s < 10 ? '0' : ''}${s.toFixed(1)}`;
+}
+
+function showFinishScreen() {
+  const ov = document.getElementById('finishOverlay');
+  ov.classList.remove('hidden');
+  const won = !ai || !ai.finished || human.finishTime <= ai.finishTime;
+  document.getElementById('finBadge').textContent = ai ? (won ? '1ST PLACE · VICTORY' : '2ND PLACE · AI WON') : '3-LAP TIME TRIAL COMPLETE';
+  document.getElementById('finBadge').className = `inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${won ? 'bg-emerald-500/20 text-emerald-400' : 'bg-sky-500/20 text-sky-400'}`;
+  document.getElementById('finTitle').textContent = ai
+    ? (won ? 'You Beat the Nimony PPO AI!' : 'The Nimony PPO AI Took the Flag!')
+    : `Finished in ${fmtTime(human.finishTime)}!`;
+
+  const lapStr = human.lapTimes.map((t, i) => `L${i+1}: ${t.toFixed(1)}s`).join(' · ');
+  const aiLine = ai
+    ? (ai.finished ? fmtTime(ai.finishTime) : `Gate ${ai.gateIdx}/18`)
+    : 'Solo';
+  document.getElementById('finStats').innerHTML = `
+    <div><span class="opacity-60">Your Time:</span><br><strong>${fmtTime(human.finishTime)}</strong></div>
+    <div><span class="opacity-60">PPO AI:</span><br><strong>${aiLine}</strong></div>
+    <div class="col-span-2"><span class="opacity-60">Lap Splits:</span><br><strong>${lapStr}</strong></div>
+    <div><span class="opacity-60">Max Rut:</span><br><strong>${stats.maxRut.toFixed(2)} m</strong></div>
+    <div><span class="opacity-60">Soil Carved:</span><br><strong>${stats.carvedTotal.toFixed(1)} m³</strong></div>
+  `;
+}
+
+function stepPhysics() {
+  if (!started) return;
+  const mode = MODES[modeIdx];
+  const anyActive = (human && !human.finished) || (ai && !ai.finished);
+  if (anyActive) raceTime += Dt;
+  if (shellCooldown > 0) shellCooldown = Math.max(0, shellCooldown - Dt);
+
+  // 1. Human WASD + Mouse inputs
+  if (human) {
+    let throttle = (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
+    let steer = (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0);
+    const braking = !!keys['Space'];
+    const wantBoost = (keys['ShiftLeft'] || keys['ShiftRight']) && (throttle !== 0 || steer !== 0) && !braking;
+
+    let boostMul = 1.0;
+    if (wantBoost && boostEnergy > 0.04) {
+      boostMul = 1.22;
+      boostEnergy = Math.max(0, boostEnergy - Dt * 0.42);
+    } else {
+      boostEnergy = Math.min(1.0, boostEnergy + Dt * 0.22);
+    }
+
+    // Optional Mouse-Steer assist: when holding W and not manually pressing A/D
+    if (mouseSteer && steer === 0 && throttle > 0 && hasMouse) {
+      const fwd = rotVec(human.q, v3(1, 0, 0));
+      const hullYaw = Math.atan2(-fwd.z, fwd.x);
+      const aimYaw = Math.atan2(-(aimWorld.z - human.pos.z), aimWorld.x - human.pos.x);
+      const err = angleDiff(aimYaw, hullYaw);
+      // Note: positive err = target is to the LEFT => negative steer
+      steer = clampF(-err * 1.4, -1.0, 1.0);
+    }
+
+    let lCmd = 0, rCmd = 0;
+    if (!braking && !human.finished) {
+      if (throttle === 0 && steer !== 0) {
+        // Neutral pivot turn in place: D (steer=+1) => left forward, right reverse => turns RIGHT
+        lCmd = steer * 0.88;
+        rCmd = -steer * 0.88;
+      } else if (throttle > 0) {
+        lCmd = clampF(throttle + steer * 0.95, -1, 1);
+        rCmd = clampF(throttle - steer * 0.95, -1, 1);
+      } else if (throttle < 0) {
+        lCmd = clampF(throttle - steer * 0.95, -1, 1);
+        rCmd = clampF(throttle + steer * 0.95, -1, 1);
+      }
+    }
+
+    stepTank3D(grid, human, lCmd, rCmd, boostMul, braking || human.finished, stats,
+      (pos, vel) => spawnParticles(pos, vel, 1, false));
+    checkGateProgress(human, true);
+
+    // Smoothly slew human turret toward mouse-aimed 3D world point
+    if (hasMouse) {
+      const dx = aimWorld.x - human.pos.x;
+      const dz = aimWorld.z - human.pos.z;
+      const dy = (aimWorld.y + 0.35) - (human.pos.y + 0.72);
+      const hDist = Math.max(2.0, Math.hypot(dx, dz));
+      const desiredYaw = Math.atan2(-dz, dx);
+      const desiredPitch = clampF(Math.atan2(dy, hDist) + hDist * 0.0055, -0.08, 0.35);
+      human.turretYaw += clampF(angleDiff(desiredYaw, human.turretYaw), -3.2 * Dt, 3.2 * Dt);
+      human.turretPitch += (desiredPitch - human.turretPitch) * 0.25;
+    } else {
+      const fwd = rotVec(human.q, v3(1, 0, 0));
+      const hy = Math.atan2(-fwd.z, fwd.x);
+      human.turretYaw += angleDiff(hy, human.turretYaw) * 0.15;
+    }
+  }
+
+  // 2. Nimony PPO AI Tank
+  if (ai) {
+    if (!ai.finished) {
+      const obs = buildObs(grid, ai);
+      const act = ppoAct(obs);
+      stepTank3D(grid, ai, act[0], act[1], 1.0, false, stats,
+        (pos, vel) => spawnParticles(pos, vel, 1, false));
+      checkGateProgress(ai, false);
+      // AI turret tracks its next checkpoint
+      const cp = ai.gateIdx % NumCps;
+      const ty = Math.atan2(-(Checkpoints[cp][1] - ai.pos.z), Checkpoints[cp][0] - ai.pos.x);
+      ai.turretYaw += clampF(angleDiff(ty, ai.turretYaw), -2.4 * Dt, 2.4 * Dt);
+      if (ai.flipped) {
+        // Auto-right AI if blasted upside down by a human crater shell
+        const s = sampleSoil(grid, ai.pos.x, ai.pos.z);
+        ai.pos.y = s.h + 1.2;
+        ai.q = { x: 0, y: 0, z: 0, w: 1 };
+        ai.angVel = v3(0, 0, 0);
+        ai.flipped = false;
+      }
+    } else {
+      stepTank3D(grid, ai, 0, 0, 1.0, true, stats, null);
+    }
+  }
+
+  // 3. Tank-to-tank bumper collision
+  resolveTankCollision(human, ai);
+
+  // 4. Ballistic HE cratering shells
+  for (let i = shells.length - 1; i >= 0; i--) {
+    const sh = shells[i];
+    sh.vel.y -= 14.5 * Dt;
+    sh.pos = vAdd(sh.pos, vMul(sh.vel, Dt));
+    sh.life -= Dt;
+
+    let hit = false;
+    if (sh.pos.x < 1 || sh.pos.x > GridW - 2 || sh.pos.z < 1 || sh.pos.z > GridD - 2 || sh.life <= 0) {
+      shells.splice(i, 1);
+      continue;
+    }
+    const groundH = sampleSoil(grid, sh.pos.x, sh.pos.z).h;
+    if (sh.pos.y <= groundH + 0.1) hit = true;
+    if (ai && Math.hypot(sh.pos.x - ai.pos.x, sh.pos.z - ai.pos.z) < 2.4 && Math.abs(sh.pos.y - ai.pos.y) < 1.8) {
+      hit = true;
+    }
+    if (hit) {
+      blastCrater(grid, sh.pos.x, sh.pos.z, stats);
+      spawnParticles(v3(sh.pos.x, groundH, sh.pos.z), v3(0, 5.5, 0), 22, true);
+      // Shockwave impulse on nearby tanks
+      for (const tk of [human, ai]) {
+        if (!tk) continue;
+        const dx = tk.pos.x - sh.pos.x, dz = tk.pos.z - sh.pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 6.5) {
+          const k = (1.0 - dist / 6.5) * 4.8;
+          const inv = dist > 0.2 ? 1.0 / dist : 0;
+          tk.vel.x += dx * inv * k;
+          tk.vel.z += dz * inv * k;
+          tk.vel.y += k * 0.65;
+        }
+      }
+      shells.splice(i, 1);
+    }
+  }
+
+  // 5. Particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.vel.y -= 16.0 * Dt;
+    p.pos = vAdd(p.pos, vMul(p.vel, Dt));
+    p.life -= Dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function drawTank(tk, hullMesh, turMesh, vp) {
+  if (!tk) return;
+  const hullMat = mat4FromQuatPos(tk.q, tk.pos);
+  drawMesh(hullMesh, vp, hullMat, 0.0);
+
+  // Turret sits on hull roof, rotates independently in world yaw
+  const turPivot = vAdd(tk.pos, rotVec(tk.q, v3(-0.15, 0.70, 0)));
+  const turMat = mat4Mul(mat4Translate(turPivot.x, turPivot.y, turPivot.z), mat4RotY(tk.turretYaw));
+  drawMesh(turMesh, vp, turMat, 0.0);
+
+  // Recoiling gun barrel with elevation pitch
+  const recoilShift = -tk.recoil * 0.42;
+  const barMat = mat4Mul(
+    mat4Mul(turMat, mat4RotZ(tk.turretPitch)),
+    mat4Translate(recoilShift, 0, 0)
+  );
+  drawMesh(barrelMesh, vp, barMat, 0.0);
+}
+
+function drawMinimap() {
+  const w = miniCv.width, h = miniCv.height;
+  miniCtx.fillStyle = '#0f172a';
+  miniCtx.fillRect(0, 0, w, h);
+
+  const sx = w / GridW, sz = h / GridD;
+  // Soil softness & carved ruts
+  for (let z = 0; z < GridD; z += 2) {
+    for (let x = 0; x < GridW; x += 2) {
+      const idx = z * GridW + x;
+      const s = grid.softness[idx];
+      const rut = grid.rutDepth[idx];
+      if (rut > 0.06) {
+        const k = Math.min(1, rut * 1.4);
+        miniCtx.fillStyle = `rgb(${Math.round(60*(1-k)+18)},${Math.round(40*(1-k)+10)},${Math.round(25*(1-k)+6)})`;
+      } else {
+        miniCtx.fillStyle = s > 0.65 ? '#5c4028' : (s > 0.45 ? '#4c5b34' : '#2d4728');
+      }
+      miniCtx.fillRect(x * sx, z * sz, sx * 2.1, sz * 2.1);
+    }
+  }
+
+  // Checkpoints
+  const focusTk = human || ai;
+  const activeCp = focusTk ? (focusTk.gateIdx % NumCps) : 0;
+  for (let i = 0; i < NumCps; i++) {
+    const [cx, cz] = Checkpoints[i];
+    miniCtx.beginPath();
+    miniCtx.arc(cx * sx, cz * sz, i === activeCp ? 4.5 : 2.5, 0, Math.PI * 2);
+    miniCtx.fillStyle = i === activeCp ? '#22c55e' : '#eab308';
+    miniCtx.fill();
+  }
+
+  // Tanks
+  const drawDot = (tk, col) => {
+    if (!tk) return;
+    const x = tk.pos.x * sx, z = tk.pos.z * sz;
+    const fwd = rotVec(tk.q, v3(1, 0, 0));
+    miniCtx.strokeStyle = col;
+    miniCtx.lineWidth = 2;
+    miniCtx.beginPath();
+    miniCtx.moveTo(x, z);
+    miniCtx.lineTo(x + fwd.x * 7, z + fwd.z * 7);
+    miniCtx.stroke();
+    miniCtx.beginPath();
+    miniCtx.arc(x, z, 3.6, 0, Math.PI * 2);
+    miniCtx.fillStyle = col;
+    miniCtx.fill();
+  };
+  drawDot(ai, '#38bdf8');
+  drawDot(human, '#84cc16');
+}
+
+function updateHUD() {
+  const focusTk = human || ai;
+  if (!focusTk) return;
+
+  const lap = Math.min(NumLaps, Math.floor(focusTk.gateIdx / NumCps) + 1);
+  document.getElementById('hudLap').textContent = `LAP ${lap}/${NumLaps}`;
+  document.getElementById('hudGate').textContent = `GATE ${focusTk.gateIdx}/${TotalGates}`;
+  document.getElementById('hudTime').textContent = fmtTime(raceTime);
+
+  const spd = Math.hypot(focusTk.vel.x, focusTk.vel.z);
+  document.getElementById('hudSpd').textContent = spd.toFixed(1);
+
+  // Track bars
+  const setTrackBar = (id, val) => {
+    const el = document.getElementById(id);
+    const pct = clampF(val / 15.0, -1, 1) * 50;
+    if (pct >= 0) {
+      el.style.left = '50%';
+      el.style.width = `${pct}%`;
+      el.style.background = '#34d399';
+    } else {
+      el.style.left = `${50 + pct}%`;
+      el.style.width = `${-pct}%`;
+      el.style.background = '#f97316';
+    }
+  };
+  setTrackBar('barL', focusTk.leftSpin);
+  setTrackBar('barR', focusTk.rightSpin);
+
+  const reloadPct = clampF((1.4 - shellCooldown) / 1.4, 0, 1) * 100;
+  document.getElementById('barShell').style.width = `${reloadPct}%`;
+  document.getElementById('barBoost').style.width = `${boostEnergy * 100}%`;
+
+  // Belly drag / flipped warning
+  const warn = document.getElementById('hudWarn');
+  if (human && (human.flipped || human.bellyDrag > 0.08)) {
+    warn.classList.remove('hidden');
+    warn.textContent = human.flipped
+      ? 'TANK FLIPPED — Press F to upright!'
+      : 'BELLY DRAG IN DEEP RUT — Hold Shift to power out or press F!';
+  } else {
+    warn.classList.add('hidden');
+  }
+
+  // AI gap calculation
+  if (ai) {
+    const aiLap = Math.min(NumLaps, Math.floor(ai.gateIdx / NumCps) + 1);
+    document.getElementById('hudAi').textContent = `PPO AI · L${aiLap} · G${ai.gateIdx}/${TotalGates}`;
+    if (human) {
+      const progressScore = (tk) => {
+        if (tk.finished) return TotalGates * 1000 - tk.finishTime;
+        const cp = tk.gateIdx % NumCps;
+        const d = Math.hypot(Checkpoints[cp][0] - tk.pos.x, Checkpoints[cp][1] - tk.pos.z);
+        return tk.gateIdx * 100 - d;
+      };
+      const diff = progressScore(human) - progressScore(ai);
+      document.getElementById('hudPos').textContent = diff >= 0 ? 'P1' : 'P2';
+      document.getElementById('hudPos').className = diff >= 0 ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold';
+      const gDiff = human.gateIdx - ai.gateIdx;
+      document.getElementById('hudGap').textContent =
+        gDiff > 0 ? `+${gDiff} GATE${gDiff > 1 ? 'S' : ''}` :
+        gDiff < 0 ? `${gDiff} GATE${gDiff < -1 ? 'S' : ''}` :
+        (diff >= 0 ? `+${Math.round(diff)}m` : `${Math.round(diff)}m`);
+    } else {
+      document.getElementById('hudPos').textContent = 'AI';
+      document.getElementById('hudGap').textContent = 'SPECTATE';
+    }
+  } else {
+    document.getElementById('hudPos').textContent = 'SOLO';
+  }
+
+  document.getElementById('miniRut').textContent = `${stats.maxRut.toFixed(2)}m`;
+  document.getElementById('footStat').textContent = `carved ${stats.carvedTotal.toFixed(1)} m³ · max rut ${stats.maxRut.toFixed(2)} m`;
+}
+
+function renderFrame() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(300, Math.floor(cv.clientWidth * dpr));
+  const h = Math.max(200, Math.floor(cv.clientHeight * dpr));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(skyCol[0], skyCol[1], skyCol[2], 1.0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+
+  if (grid.dirty) rebuildTerrainMesh(grid);
+
+  const focusTk = human || ai;
+  const camMode = CAMS[camIdx];
+  let eye, center;
+
+  if (camMode === 'overview' || !focusTk) {
+    center = [32, 2.2, 24];
+    eye = [
+      center[0] + Math.cos(overPitch) * Math.cos(overYaw) * overDist,
+      center[1] + Math.sin(overPitch) * overDist,
+      center[2] + Math.cos(overPitch) * Math.sin(overYaw) * overDist
+    ];
+  } else if (camMode === 'gunner') {
+    const yaw = focusTk.turretYaw;
+    const dx = Math.cos(yaw), dz = -Math.sin(yaw);
+    eye = [
+      focusTk.pos.x - dx * 5.2,
+      focusTk.pos.y + 3.1,
+      focusTk.pos.z - dz * 5.2
+    ];
+    center = [
+      focusTk.pos.x + dx * 14.0,
+      focusTk.pos.y + 1.0,
+      focusTk.pos.z + dz * 14.0
+    ];
+  } else {
+    // Dynamic 3rd-person chase camera behind tank + right-drag orbit offset
+    const fwd = rotVec(focusTk.q, v3(1, 0, 0));
+    const hullYaw = Math.atan2(-fwd.z, fwd.x);
+    const camYaw = hullYaw + orbitYawOff;
+    const backX = -Math.cos(camYaw), backZ = Math.sin(camYaw);
+    const horiz = Math.cos(orbitPitch) * chaseDist;
+    const ey = focusTk.pos.y + Math.sin(orbitPitch) * chaseDist + 1.8;
+    const ex = focusTk.pos.x + backX * horiz;
+    const ez = focusTk.pos.z + backZ * horiz;
+    const groundAtCam = sampleSoil(grid, ex, ez).h + 1.2;
+    eye = [ex, Math.max(ey, groundAtCam), ez];
+    center = [
+      focusTk.pos.x + Math.cos(hullYaw) * 3.5,
+      focusTk.pos.y + 1.1,
+      focusTk.pos.z - Math.sin(hullYaw) * 3.5
+    ];
+  }
+
+  lastCamPos = eye;
+  const proj = mat4Persp(camMode === 'gunner' ? 0.85 : 0.78, w / h, 0.3, 220);
+  const view = mat4LookAt(eye, center, [0, 1, 0]);
+  const vp = mat4Mul(proj, view);
+  lastVP = vp;
+
+  if (hasMouse && human) {
+    const hit = raycastSoil(mouseNdcX, mouseNdcY);
+    if (hit) aimWorld = hit;
+  }
+
+  gl.uniform3fv(uFogCol, skyCol);
+  gl.uniform3fv(uCamPos, eye);
+
+  // 1. Terrain mesh
+  const ident = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+  gl.uniformMatrix4fv(uModel, false, ident);
+  gl.uniformMatrix4fv(uMVP, false, vp);
+  gl.uniform1f(uGridOn, 1.0);
+  gl.uniform1f(uEmissive, 0.0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, terrVbo);
+  bindAttribs();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, terrIbo);
+  gl.drawElements(gl.TRIANGLES, terrIdx.length, gl.UNSIGNED_SHORT, 0);
+
+  // 2. Checkpoints (orient arch perpendicular to circuit tangent!)
+  const targetCp = focusTk ? (focusTk.gateIdx % NumCps) : 0;
+  const aiCp = ai ? (ai.gateIdx % NumCps) : -1;
+  for (let i = 0; i < NumCps; i++) {
+    const [gx, gz] = Checkpoints[i];
+    const [nx, nz] = Checkpoints[(i + 1) % NumCps];
+    const gh = sampleSoil(grid, gx, gz).h;
+    const tangYaw = Math.atan2(-(nz - gz), nx - gx);
+    const gm = mat4Mul(mat4Translate(gx, gh, gz), mat4RotY(tangYaw));
+    const mesh = i === targetCp ? activeGateMesh : (i === aiCp && human ? aiGateMesh : idleGateMesh);
+    drawMesh(mesh, vp, gm, i === targetCp ? 0.55 : 0.15);
+  }
+
+  // 3. Tanks
+  drawTank(human, humanHullMesh, humanTurretMesh, vp);
+  drawTank(ai, aiHullMesh, aiTurretMesh, vp);
+
+  // 4. Aim Reticle on live 3D terrain
+  if (human && hasMouse) {
+    const rh = sampleSoil(grid, aimWorld.x, aimWorld.z).h;
+    drawMesh(reticleMesh, vp, mat4Translate(aimWorld.x, rh + 0.08, aimWorld.z), 0.9);
+  }
+
+  // 5. Flying HE Shells
+  for (const sh of shells) {
+    const yaw = Math.atan2(-sh.vel.z, sh.vel.x);
+    const sm = mat4Mul(mat4Translate(sh.pos.x, sh.pos.y, sh.pos.z), mat4RotY(yaw));
+    drawMesh(shellMesh, vp, sm, 1.0);
+  }
+
+  // 6. Mud & Blast Particles
+  for (const p of particles) {
+    const s = clampF(p.life / p.maxLife, 0.15, 1.0);
+    const pm = mat4Mul(mat4Translate(p.pos.x, p.pos.y, p.pos.z), mat4Scale(s, s, s));
+    drawMesh(p.blast ? blastMesh : particleMesh, vp, pm, p.blast ? 0.9 : 0.0);
+  }
+
+  drawMinimap();
+  updateHUD();
+}
+
+// Fixed 30Hz physics accumulator + 60Hz+ render loop
+let lastNow = performance.now();
+let accum = 0;
+function loop(now) {
+  const dt = Math.min((now - lastNow) / 1000, 0.1);
+  lastNow = now;
+  accum += dt;
+  while (accum >= Dt) {
+    stepPhysics();
+    accum -= Dt;
+  }
+  renderFrame();
+  requestAnimationFrame(loop);
+}
+
+// ============================================================================
+// 5. Event Listeners (Keyboard + Mouse + UI)
+// ============================================================================
+function startGame() {
+  started = true;
+  document.getElementById('startOverlay').classList.add('hidden');
+  cv.focus();
+}
+
+document.getElementById('startOverlay').addEventListener('click', startGame);
+document.getElementById('btnStart').addEventListener('click', (e) => { e.stopPropagation(); startGame(); });
+
+window.addEventListener('keydown', (e) => {
+  if (['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) {
+    if (started) e.preventDefault();
+  }
+  keys[e.code] = true;
+  updateKeyCaps();
+
+  if (e.code === 'KeyR') { resetRace(false); startGame(); }
+  else if (e.code === 'KeyC') { camIdx = (camIdx + 1) % CAMS.length; orbitYawOff = 0; updateModeUI(); }
+  else if (e.code === 'KeyM') { mouseSteer = !mouseSteer; updateModeUI(); }
+  else if (e.code === 'KeyF') { unflipHuman(); }
+});
+
+window.addEventListener('keyup', (e) => {
+  keys[e.code] = false;
+  updateKeyCaps();
+});
+
+window.addEventListener('blur', () => {
+  for (const k in keys) keys[k] = false;
+  updateKeyCaps();
+});
+
+cv.addEventListener('contextmenu', (e) => e.preventDefault());
+
+cv.addEventListener('pointerdown', (e) => {
+  if (!started) { startGame(); return; }
+  cv.focus();
+  const rect = cv.getBoundingClientRect();
+  mouseNdcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  mouseNdcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  hasMouse = true;
+
+  // Right-click, middle-click, Shift+click, or overview drag => orbit camera
+  if (e.button === 2 || e.button === 1 || e.shiftKey || CAMS[camIdx] === 'overview') {
+    dragging = true;
+    lastMX = e.clientX;
+    lastMY = e.clientY;
+    cv.setPointerCapture(e.pointerId);
+  } else if (e.button === 0) {
+    const hit = raycastSoil(mouseNdcX, mouseNdcY);
+    if (hit) aimWorld = hit;
+    fireShell();
+  }
+});
+
+cv.addEventListener('pointermove', (e) => {
+  const rect = cv.getBoundingClientRect();
+  mouseNdcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  mouseNdcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  hasMouse = true;
+
+  if (dragging) {
+    const dx = e.clientX - lastMX, dy = e.clientY - lastMY;
+    lastMX = e.clientX; lastMY = e.clientY;
+    if (CAMS[camIdx] === 'overview') {
+      overYaw += dx * 0.008;
+      overPitch = clampF(overPitch + dy * 0.006, 0.20, 1.38);
+    } else {
+      orbitYawOff -= dx * 0.007;
+      orbitPitch = clampF(orbitPitch + dy * 0.005, 0.14, 1.15);
+    }
+  }
+});
+
+cv.addEventListener('pointerup', () => { dragging = false; });
+
+cv.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (CAMS[camIdx] === 'overview') {
+    overDist = clampF(overDist + e.deltaY * 0.04, 24, 92);
+  } else {
+    chaseDist = clampF(chaseDist + e.deltaY * 0.015, 7.5, 28);
+  }
+}, { passive: false });
+
+// UI buttons
+document.getElementById('btnMode').addEventListener('click', () => {
+  modeIdx = (modeIdx + 1) % MODES.length;
+  resetRace(false);
+  cv.focus();
+});
+document.getElementById('btnTrack').addEventListener('click', () => {
+  domainRand = domainRand ? 0 : 1;
+  resetRace(true);
+  cv.focus();
+});
+document.getElementById('btnCam').addEventListener('click', () => {
+  camIdx = (camIdx + 1) % CAMS.length;
+  orbitYawOff = 0;
+  updateModeUI();
+  cv.focus();
+});
+document.getElementById('btnMouseSteer').addEventListener('click', () => {
+  mouseSteer = !mouseSteer;
+  updateModeUI();
+  cv.focus();
+});
+document.getElementById('btnReset').addEventListener('click', () => { resetRace(false); startGame(); });
+document.getElementById('btnAgain').addEventListener('click', () => { resetRace(false); startGame(); });
+document.getElementById('btnNextTrack').addEventListener('click', () => { domainRand = 1; resetRace(true); startGame(); });
+document.getElementById('btnUnflip').addEventListener('click', () => { unflipHuman(); cv.focus(); });
+document.getElementById('btnFire').addEventListener('click', () => { fireShell(); cv.focus(); });
+
+resetRace(false);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
