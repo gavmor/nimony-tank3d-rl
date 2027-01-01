@@ -1185,6 +1185,8 @@ type
     running: bool
     pendingFire: bool
     pendingUnflip: bool
+    holdYaw: Radians
+    holdYawActive: bool
     lastTitleMs: uint64
 
 proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
@@ -1308,7 +1310,7 @@ proc initClientApp(cfg: ClientConfig): ClientApp =
     audioQ: default(AudioQueue),
     visualErr: [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)],
     tuning: HudTuning(chaseDist: 13.5'f32, orbitPitch: 0.36'f32, smoothingRate: 14.0'f32,
-                      mouseSteer: false, twinStick: false),
+                      mouseSteer: false, yawAssist: false, centerlineStart: false, twinStick: false),
     telem: default(HudTelemetry),
     menuBufs: initHudMenuBufs(cfg.hostIp, $cfg.port, cfg.roomCode),
     hudActions: default(HudActions),
@@ -1319,14 +1321,15 @@ proc initClientApp(cfg: ClientConfig): ClientApp =
     overYaw: -1.42'f32, overPitch: 0.80'f32, overDist: 52.0'f32, dragging: false,
     aimWorld: v3(44.0'f32, 2.0'f32, 11.5'f32), lastVp: mat4Ident(),
     lastRemote: default(NetInput), rollbackCount: 0, maxRollbackDepth: 0,
-    running: true, pendingFire: false, pendingUnflip: false, lastTitleMs: 0'u64
+    running: true, pendingFire: false, pendingUnflip: false,
+    holdYaw: Radians(0.0'f32), holdYawActive: false, lastTitleMs: 0'u64
   )
   seedInputDelaySlots(result)
 
 proc resetMatchWorld(app: var ClientApp; keepSoilParams: bool) =
   let sp = app.world.soilParams
   let delayN = app.wan.inputDelay
-  initClientWorld(app.world[], 0'i32)
+  initClientWorld(app.world[], 0'i32, app.tuning.centerlineStart)
   if keepSoilParams:
     app.world.soilParams = sp
   copyWorld(app.prevWorld[], app.world[])
@@ -1337,6 +1340,7 @@ proc resetMatchWorld(app: var ClientApp; keepSoilParams: bool) =
   seedInputDelaySlots(app)
   app.visualErr = [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)]
   app.lastRemote = default(NetInput)
+  app.holdYawActive = false
   app.rollbackCount = 0
   app.maxRollbackDepth = 0
 
@@ -1434,7 +1438,16 @@ proc handleKeyDown(ke: ptr SDL_KeyboardEvent; app: var ClientApp; cfg: ClientCon
     app.camMode = if app.camMode == camChase: camGunner elif app.camMode == camGunner: camOverview else: camChase
     app.orbitYawOff = 0.0'f32
   elif ke.scancode == SDL_SCANCODE_M: app.tuning.mouseSteer = not app.tuning.mouseSteer
-  elif ke.scancode == SDL_SCANCODE_F: app.pendingUnflip = true
+  elif ke.scancode == SDL_SCANCODE_Y:
+    app.tuning.yawAssist = not app.tuning.yawAssist
+    app.holdYawActive = false
+  elif ke.scancode == SDL_SCANCODE_G:
+    app.tuning.centerlineStart = not app.tuning.centerlineStart
+    if cfg.mode == cmVsAi or cfg.mode == cmSpectate:
+      resetMatchWorld(app, keepSoilParams = true)
+  elif ke.scancode == SDL_SCANCODE_F:
+    app.pendingUnflip = true
+    app.holdYawActive = false
   elif ke.scancode == SDL_SCANCODE_R and (cfg.mode == cmVsAi or cfg.mode == cmSpectate):
     resetMatchWorld(app, keepSoilParams = true)
 
@@ -1550,6 +1563,24 @@ proc mergeGamepadInput(app: var ClientApp; padPtr: nil pointer; curSlot: int;
     if gs.unflip: unflip = true
     if gs.boost: boost = true
 
+proc applyHumanSteerAssists(app: var ClientApp; curSlot: int; thr: float32;
+                            braking: bool; aimYaw: Radians; str: var float32) =
+  let tk = app.world.tanks[curSlot]
+  let fwd = rotVec(tk.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
+  let hy = Radians(float32(arctan2(float64(-fwd.z), float64(fwd.x))))
+  if app.tuning.mouseSteer and str == 0.0'f32 and thr > 0.0'f32:
+    str = clampF(-toF32(angleDiff(aimYaw, hy)) * 1.4'f32, -1.0'f32, 1.0'f32)
+    app.holdYawActive = false
+  elif app.tuning.yawAssist and str == 0.0'f32 and thr != 0.0'f32 and not braking:
+    if not app.holdYawActive:
+      app.holdYaw = hy
+      app.holdYawActive = true
+    let err = toF32(angleDiff(app.holdYaw, hy))
+    let sgn = if thr > 0.0'f32: 1.0'f32 else: -1.0'f32
+    str = clampF(sgn * (-err * 4.0'f32 + tk.angVel.y * 0.9'f32), -0.95'f32, 0.95'f32)
+  else:
+    app.holdYawActive = false
+
 proc sampleKeyboardInput(app: var ClientApp; curSlot: int; padPtr: nil pointer): NetInput =
   let ks = SDL_GetKeyboardState(nil)
   var thr = (if ks[SDL_SCANCODE_W] or ks[SDL_SCANCODE_UP]: 1.0'f32 else: 0.0'f32) -
@@ -1560,14 +1591,12 @@ proc sampleKeyboardInput(app: var ClientApp; curSlot: int; padPtr: nil pointer):
   var fire = app.pendingFire
   var unflip = app.pendingUnflip
   var boost = ks[SDL_SCANCODE_LSHIFT] or ks[SDL_SCANCODE_RSHIFT]
+  let braking = ks[SDL_SCANCODE_SPACE]
   mergeGamepadInput(app, padPtr, curSlot, lc, rc, fire, unflip, boost)
   let aimYaw = Radians(float32(arctan2(float64(-(app.aimWorld.z - app.world.tanks[curSlot].pos.z)),
                                        float64(app.aimWorld.x - app.world.tanks[curSlot].pos.x))))
-  if app.tuning.mouseSteer and str == 0.0'f32 and thr > 0.0'f32:
-    let fwd = rotVec(app.world.tanks[curSlot].q, v3(1.0'f32, 0.0'f32, 0.0'f32))
-    let hy = Radians(float32(arctan2(float64(-fwd.z), float64(fwd.x))))
-    str = clampF(-toF32(angleDiff(aimYaw, hy)) * 1.4'f32, -1.0'f32, 1.0'f32)
-  if not ks[SDL_SCANCODE_SPACE] and (thr != 0.0'f32 or str != 0.0'f32):
+  applyHumanSteerAssists(app, curSlot, thr, braking, aimYaw, str)
+  if not braking and (thr != 0.0'f32 or str != 0.0'f32):
     if thr == 0.0'f32: lc = str * 0.88'f32; rc = -str * 0.88'f32
     elif thr > 0.0'f32:
       lc = clampF(thr + str * 0.95'f32, -1.0'f32, 1.0'f32)

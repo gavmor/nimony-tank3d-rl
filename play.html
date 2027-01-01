@@ -116,6 +116,8 @@
         <button id="btnTrack" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer hover:opacity-90">Track: Standard</button>
         <button id="btnCam" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer hover:opacity-90">Cam: Chase (C)</button>
         <button id="btnMouseSteer" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer hover:opacity-90">Mouse-Steer: OFF (M)</button>
+        <button id="btnYawAssist" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer hover:opacity-90">Yaw Assist: OFF (Y)</button>
+        <button id="btnGrid" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer hover:opacity-90">Grid: Side-by-Side (G)</button>
         <button id="btnReset" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer hover:opacity-90">Restart (R)</button>
       </div>
     </div>
@@ -1289,6 +1291,10 @@ let camIdx = 0;
 let domainRand = 0;
 let trackSeed = 101;
 let mouseSteer = false;
+let yawAssist = false;
+let centerlineStart = false;
+let holdYaw = 0;
+let holdYawActive = false;
 let started = false;
 
 let grid = createSoilGrid();
@@ -1449,18 +1455,25 @@ function resetRace(newSeed = false) {
 
   const mode = MODES[modeIdx];
   if (mode === 'vs_ai') {
-    human = createTank(grid, 30.5, 8.8, 0);
-    ai = createTank(grid, 29.5, 12.8, 0);
+    if (centerlineStart) {
+      human = createTank(grid, 31.5, 11.0, 0);
+      ai = createTank(grid, 25.5, 11.0, 0);
+    } else {
+      human = createTank(grid, 30.5, 8.8, 0);
+      ai = createTank(grid, 29.5, 12.8, 0);
+    }
   } else if (mode === 'solo') {
-    human = createTank(grid, 30.0, 10.5, 0);
+    human = createTank(grid, centerlineStart ? 31.5 : 30.0, centerlineStart ? 11.0 : 10.5, 0);
     ai = null;
   } else {
     human = null;
-    ai = createTank(grid, 30.0, 10.5, 0);
+    ai = createTank(grid, centerlineStart ? 31.5 : 30.0, centerlineStart ? 11.0 : 10.5, 0);
   }
 
   raceTime = 0;
   boostEnergy = 1.0;
+  holdYaw = 0;
+  holdYawActive = false;
   shells = [];
   vfx = initVfxSystem();
   orbitYawOff = 0;
@@ -1481,6 +1494,16 @@ function updateModeUI() {
   document.getElementById('btnTrack').textContent = domainRand ? 'Track: Random Mud' : 'Track: Standard';
   document.getElementById('btnCam').textContent = CAM_LABELS[CAMS[camIdx]];
   document.getElementById('btnMouseSteer').textContent = `Mouse-Steer: ${mouseSteer ? 'ON' : 'OFF'} (M)`;
+  const btnYaw = document.getElementById('btnYawAssist');
+  btnYaw.textContent = `Yaw Assist: ${yawAssist ? 'ON' : 'OFF'} (Y)`;
+  btnYaw.className = yawAssist
+    ? 'px-2.5 py-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/20 text-emerald-300 font-medium cursor-pointer hover:opacity-90'
+    : 'px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer hover:opacity-90';
+  const btnGrid = document.getElementById('btnGrid');
+  btnGrid.textContent = centerlineStart ? 'Grid: Centerline (G)' : 'Grid: Side-by-Side (G)';
+  btnGrid.className = centerlineStart
+    ? 'px-2.5 py-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/20 text-emerald-300 font-medium cursor-pointer hover:opacity-90'
+    : 'px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] cursor-pointer hover:opacity-90';
   document.getElementById('hudAiRow').classList.toggle('hidden', mode === 'solo');
   document.getElementById('miniAiLbl').classList.toggle('hidden', mode === 'solo');
 }
@@ -1525,6 +1548,7 @@ function unflipHuman() {
   human.angVel = v3(0, 0, 0);
   human.vel.y = 1.5;
   human.flipped = false;
+  holdYawActive = false;
 }
 
 function angleDiff(target, cur) {
@@ -1687,6 +1711,20 @@ function stepPhysics() {
       const err = angleDiff(aimYaw, hullYaw);
       // Note: positive err = target is to the LEFT => negative steer
       steer = clampF(-err * 1.4, -1.0, 1.0);
+      holdYawActive = false;
+    } else if (yawAssist && steer === 0 && throttle !== 0 && !braking && !human.finished) {
+      // Optional Straight-Line Yaw Assist: locks current heading while holding W/S without A/D
+      const fwd = rotVec(human.q, v3(1, 0, 0));
+      const curYaw = Math.atan2(-fwd.z, fwd.x);
+      if (!holdYawActive) {
+        holdYaw = curYaw;
+        holdYawActive = true;
+      }
+      const err = angleDiff(holdYaw, curYaw);
+      const sgn = throttle > 0 ? 1.0 : -1.0;
+      steer = clampF(sgn * (-err * 4.0 + human.angVel.y * 0.9), -0.95, 0.95);
+    } else {
+      holdYawActive = false;
     }
 
     let lCmd = 0, rCmd = 0;
@@ -2133,7 +2171,9 @@ window.addEventListener('keydown', (e) => {
 
   if (e.code === 'KeyR') { resetRace(false); startGame(); }
   else if (e.code === 'KeyC') { camIdx = (camIdx + 1) % CAMS.length; orbitYawOff = 0; updateModeUI(); }
-  else if (e.code === 'KeyM') { mouseSteer = !mouseSteer; updateModeUI(); }
+  else if (e.code === 'KeyM') { mouseSteer = !mouseSteer; holdYawActive = false; updateModeUI(); }
+  else if (e.code === 'KeyY') { yawAssist = !yawAssist; holdYawActive = false; updateModeUI(); }
+  else if (e.code === 'KeyG') { centerlineStart = !centerlineStart; resetRace(false); }
   else if (e.code === 'KeyP') { policyIdx = (policyIdx + 1) % AI_POLICIES.length; updateModeUI(); }
   else if (e.code === 'KeyF') { unflipHuman(); }
 });
@@ -2225,7 +2265,19 @@ document.getElementById('btnCam').addEventListener('click', () => {
 });
 document.getElementById('btnMouseSteer').addEventListener('click', () => {
   mouseSteer = !mouseSteer;
+  holdYawActive = false;
   updateModeUI();
+  cv.focus();
+});
+document.getElementById('btnYawAssist').addEventListener('click', () => {
+  yawAssist = !yawAssist;
+  holdYawActive = false;
+  updateModeUI();
+  cv.focus();
+});
+document.getElementById('btnGrid').addEventListener('click', () => {
+  centerlineStart = !centerlineStart;
+  resetRace(false);
   cv.focus();
 });
 document.getElementById('btnReset').addEventListener('click', () => { resetRace(false); startGame(); });

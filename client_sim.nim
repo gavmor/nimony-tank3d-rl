@@ -218,7 +218,7 @@ proc pushAudio*(q: var AudioQueue; ev: AudioEvent) {.inline.} =
     q.events[q.len] = ev
     q.len += 1
 
-proc initClientWorld*(w: var ClientWorld; domainRand: int32) =
+proc initClientWorld*(w: var ClientWorld; domainRand: int32; centerlineStart: bool = false) =
   zeroObj(w)
   w.soilParams = defaultSoilParams()
   w.winner = -1'i8
@@ -227,7 +227,9 @@ proc initClientWorld*(w: var ClientWorld; domainRand: int32) =
     rng = rng xor (uint64(domainRand) * 0x9E3779B97F4A7C15'u64)
   initCircuit(w.grid, rng, domainRand)
 
-  let spawns: array[2, array[2, float32]] = [[30.5'f32, 8.8'f32], [29.5'f32, 12.8'f32]]
+  let spawns: array[2, array[2, float32]] =
+    if centerlineStart: [[31.5'f32, 11.0'f32], [25.5'f32, 11.0'f32]]
+    else: [[30.5'f32, 8.8'f32], [29.5'f32, 12.8'f32]]
   for i in 0 ..< 2:
     var h, soft, rut = 0.0'f32
     sampleSoilObs(w.grid, spawns[i][0], spawns[i][1], h, soft, rut)

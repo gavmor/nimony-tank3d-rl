@@ -11,6 +11,8 @@ type
     orbitPitch*: float32
     smoothingRate*: float32
     mouseSteer*: bool
+    yawAssist*: bool
+    centerlineStart*: bool
     twinStick*: bool
 
   HudTelemetry* = object
