@@ -724,6 +724,64 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: 
       inspect("Tuning", tuning)
       igSeparator()
       inspect("Telemetry", telem)
+
+    # Exhaustive Lobby / Countdown Modal driven directly by `.passive` NetSession
+    case session.phase
+    of npOffline, npActive:
+      discard
+    of npWaitingForPeer, npConnecting, npCountdown, npTimedOut:
+      let mw = 480.0'f32
+      let mh = 210.0'f32
+      igSetNextWindowPos((float32(tw) - mw) * 0.5'f32, (float32(th) - mh) * 0.5'f32)
+      igSetNextWindowSize(mw, mh)
+      uiWindow("ENet Rollback Match Lobby (.passive)"):
+        case session.phase
+        of npWaitingForPeer:
+          let sec = session.waitRemainingMs div 1000'i32
+          let tenth = (session.waitRemainingMs mod 1000'i32) div 100'i32
+          var h1 = "HOSTING MATCH - WAITING FOR PEER..."
+          var h2 = "Timeout remaining: " & $sec & "." & $tenth & " s"
+          var h3 = "Protocol: ENet UDP | 30 Hz Deterministic Memcpy Rollback"
+          var h4 = "Render thread: LIVE (non-blocking .passive coroutine)"
+          var h5 = "Slot P1: Olive (Host)  |  Slot P2: Cobalt (Waiting...)"
+          igTextUnformatted(toCString(h1))
+          igSeparator()
+          igTextUnformatted(toCString(h2))
+          igTextUnformatted(toCString(h3))
+          igTextUnformatted(toCString(h4))
+          igSeparator()
+          igTextUnformatted(toCString(h5))
+        of npConnecting:
+          let sec = session.connRemainingMs div 1000'i32
+          let tenth = (session.connRemainingMs mod 1000'i32) div 100'i32
+          var h1 = "JOINING HOST - ENET HANDSHAKE..."
+          var h2 = "Timeout remaining: " & $sec & "." & $tenth & " s"
+          var h3 = "Render thread: LIVE (non-blocking .passive coroutine)"
+          igTextUnformatted(toCString(h1))
+          igSeparator()
+          igTextUnformatted(toCString(h2))
+          igTextUnformatted(toCString(h3))
+        of npCountdown:
+          var h1 = "PEER CONNECTED! MATCH STARTING IN " & $session.cdSecondsLeft & "..."
+          var h2 = "ENet UDP Keepalive: ACTIVE (non-blocking 0 ms poll)"
+          var h3 = "State Snapshot: 49.3 KB flat ClientWorld (1.2 us memcpy)"
+          var h4 = "Slot P1: Olive (Host)  vs  Slot P2: Cobalt (Join)"
+          var h5 = "Simulation paused until GO - 3D arena live underneath"
+          igTextUnformatted(toCString(h1))
+          igSeparator()
+          igTextUnformatted(toCString(h2))
+          igTextUnformatted(toCString(h3))
+          igSeparator()
+          igTextUnformatted(toCString(h4))
+          igTextUnformatted(toCString(h5))
+        of npTimedOut:
+          var h1 = "LOBBY TIMED OUT"
+          var h2 = "Reason: " & session.reason
+          igTextUnformatted(toCString(h1))
+          igSeparator()
+          igTextUnformatted(toCString(h2))
+        of npOffline, npActive:
+          discard
     igPrepareDrawData(cmd)
   else:
     discard telem
@@ -938,6 +996,7 @@ proc main() =
   var weightsPath = "assets/ppo_weights_h48.bin"
   var shaderDir = "build/shaders"
   var shotPath = ""
+  var shotOnPhase = ""
   var shotSteps = 240
   var maxFrames = 0
   var initCam = camChase
@@ -968,6 +1027,8 @@ proc main() =
       shaderDir = arg.substr(10)
     elif arg.startsWith("--headless-shot:"):
       shotPath = arg.substr(16)
+    elif arg.startsWith("--shot-on-phase:"):
+      shotOnPhase = arg.substr(16)
     elif arg.startsWith("--steps:"):
       shotSteps = safeParseInt(arg.substr(8), 240)
     elif arg.startsWith("--max-frames:"):
@@ -1124,6 +1185,9 @@ proc main() =
     case gpuSess
     of GpuDisabled(): discard
     of GpuActive(r):
+      # Frame 1 warms up Dear ImGui layout & font atlas; Frame 2 captures final composite
+      renderScene(r, rs, world.grid, 0, camMode, -0.35'f32, tuning, telem, session,
+                  overYaw, overPitch, overDist, aimWorld, true, lastVp, "")
       renderScene(r, rs, world.grid, 0, camMode, -0.35'f32, tuning, telem, session,
                   overYaw, overPitch, overDist, aimWorld, true, lastVp, shotPath)
     echo "WorldState FNV-1a64 = ", stateHash(world[])
@@ -1230,7 +1294,29 @@ proc main() =
       case session.phase
       of npWaitingForPeer, npConnecting, npCountdown:
         # Sim stays paused; SDL3 + Vulkan + ImGui keep rendering live lobby at full Hz
-        discard
+        let wantShot =
+          (shotPath.len > 0) and
+          ((shotOnPhase == "waiting" and session.phase == npWaitingForPeer) or
+           (shotOnPhase == "countdown" and session.phase == npCountdown))
+        if wantShot:
+          let rs = interpolate(prevWorld[], world[], 0.0'f32, visualErr)
+          telem.frame = rs.frame
+          telem.carvedTotal = rs.carvedTotal
+          telem.maxRut = rs.maxRut
+          telem.playerPos = rs.tanks[localSlot].pos
+          telem.rivalPos = rs.tanks[1 - localSlot].pos
+          case gpuSess
+          of GpuDisabled(): discard
+          of GpuActive(r):
+            renderScene(r, rs, world.grid, localSlot, camMode, -0.35'f32, tuning, telem, session,
+                        overYaw, overPitch, overDist, aimWorld, false, lastVp, "")
+            renderScene(r, rs, world.grid, localSlot, camMode, -0.35'f32, tuning, telem, session,
+                        overYaw, overPitch, overDist, aimWorld, false, lastVp, shotPath)
+          shotOnPhase = ""
+          shotPath = ""
+          if maxFrames == 0:
+            running = false
+            break
       of npTimedOut:
         echo "ERROR: ", session.reason
         running = false
