@@ -133,6 +133,7 @@ jobs:
       - name: Package & smoke-test portable Linux x86_64 release tarball
         run: |
           ./scripts/package_release.sh "${{ steps.meta.outputs.tag }}"
+          cp play.html build/dist/play.html
 
       - name: Upload release bundle artifact
         uses: actions/upload-artifact@v4
@@ -141,7 +142,7 @@ jobs:
           path: |
             build/dist/${{ steps.meta.outputs.tarball }}
             build/dist/${{ steps.meta.outputs.shafile }}
-            play.html
+            build/dist/play.html
           retention-days: 7
 
   release:
@@ -166,6 +167,7 @@ jobs:
           TARBALL: ${{ needs.build-and-verify.outputs.tarball }}
           SHAFILE: ${{ needs.build-and-verify.outputs.shafile }}
         run: |
+          ls -la dist
           SHA="$(awk '{print $1}' "dist/${SHAFILE}")"
           cat << EOF > release_notes.md
           Automated release for green \`main\` commit \`${GITHUB_SHA}\`.
@@ -202,6 +204,7 @@ jobs:
             "dist/${TARBALL}" \
             "dist/${SHAFILE}" \
             "dist/play.html" \
+            -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Build #${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
             --notes-file release_notes.md \
