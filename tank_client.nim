@@ -532,17 +532,9 @@ proc createShadowResources(dev: ptr SDL_GPUDevice): ShadowResources =
   result.sampler = SDL_CreateGPUSampler(dev, addr smpInfo)
   result.ok = result.tex != nil and result.sampler != nil
 
-proc createGpuPipelines(dev: ptr SDL_GPUDevice; shaderDir: string;
-                        colorFmt: cint): GpuPipelines =
-  result = default(GpuPipelines)
-  let tVert = loadSpirvShader(dev, shaderDir & "/terrain.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 1'u32, 1'u32)
-  let tFrag = loadSpirvShader(dev, shaderDir & "/terrain.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1'u32, 1'u32)
-  let mVert = loadSpirvShader(dev, shaderDir & "/mesh.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0'u32, 1'u32)
-  let mFrag = loadSpirvShader(dev, shaderDir & "/mesh.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1'u32, 1'u32)
-  let sFrag = loadSpirvShader(dev, shaderDir & "/shadow.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 0'u32, 0'u32)
-  if tVert == nil or tFrag == nil or mVert == nil or mFrag == nil or sFrag == nil:
-    return
-
+proc createTerrainPipelines(dev: ptr SDL_GPUDevice;
+                            tVert, tFrag, sFrag: ptr SDL_GPUShader;
+                            colorFmt: cint; res: var GpuPipelines) =
   var colorDesc = default(SDL_GPUColorTargetDescription)
   colorDesc.format = colorFmt
   var tVbDesc = SDL_GPUVertexBufferDescription(slot: 0'u32, pitch: 8'u32, input_rate: SDL_GPU_VERTEXINPUTRATE_VERTEX, instance_step_rate: 0'u32)
@@ -567,7 +559,7 @@ proc createGpuPipelines(dev: ptr SDL_GPUDevice; shaderDir: string;
     color_target_descriptions: addr colorDesc, num_color_targets: 1'u32,
     depth_stencil_format: SDL_GPU_TEXTUREFORMAT_D32_FLOAT, has_depth_stencil_target: true
   )
-  result.terrain = SDL_CreateGPUGraphicsPipeline(dev, addr tPipeInfo)
+  res.terrain = SDL_CreateGPUGraphicsPipeline(dev, addr tPipeInfo)
 
   var stPipeInfo = tPipeInfo
   stPipeInfo.fragment_shader = sFrag
@@ -575,28 +567,61 @@ proc createGpuPipelines(dev: ptr SDL_GPUDevice; shaderDir: string;
     color_target_descriptions: nil, num_color_targets: 0'u32,
     depth_stencil_format: SDL_GPU_TEXTUREFORMAT_D32_FLOAT, has_depth_stencil_target: true
   )
-  result.shadowTerrain = SDL_CreateGPUGraphicsPipeline(dev, addr stPipeInfo)
+  res.shadowTerrain = SDL_CreateGPUGraphicsPipeline(dev, addr stPipeInfo)
 
+proc createMeshPipelines(dev: ptr SDL_GPUDevice;
+                         mVert, mFrag, sFrag: ptr SDL_GPUShader;
+                         colorFmt: cint; res: var GpuPipelines) =
+  var colorDesc = default(SDL_GPUColorTargetDescription)
+  colorDesc.format = colorFmt
   var mVbDesc = SDL_GPUVertexBufferDescription(slot: 0'u32, pitch: 36'u32, input_rate: SDL_GPU_VERTEXINPUTRATE_VERTEX, instance_step_rate: 0'u32)
   var mAttrs: array[3, SDL_GPUVertexAttribute] = [
     SDL_GPUVertexAttribute(location: 0'u32, buffer_slot: 0'u32, format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offset: 0'u32),
     SDL_GPUVertexAttribute(location: 1'u32, buffer_slot: 0'u32, format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offset: 12'u32),
     SDL_GPUVertexAttribute(location: 2'u32, buffer_slot: 0'u32, format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offset: 24'u32)
   ]
-  var mPipeInfo = tPipeInfo
+  var mPipeInfo = default(SDL_GPUGraphicsPipelineCreateInfo)
   mPipeInfo.vertex_shader = mVert
   mPipeInfo.fragment_shader = mFrag
   mPipeInfo.vertex_input_state = SDL_GPUVertexInputState(
     vertex_buffer_descriptions: addr mVbDesc, num_vertex_buffers: 1'u32,
     vertex_attributes: addr mAttrs[0], num_vertex_attributes: 3'u32
   )
-  result.mesh = SDL_CreateGPUGraphicsPipeline(dev, addr mPipeInfo)
+  mPipeInfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST
+  mPipeInfo.rasterizer_state = SDL_GPURasterizerState(
+    fill_mode: SDL_GPU_FILLMODE_FILL, cull_mode: SDL_GPU_CULLMODE_NONE,
+    front_face: SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE, enable_depth_clip: true
+  )
+  mPipeInfo.depth_stencil_state = SDL_GPUDepthStencilState(
+    compare_op: SDL_GPU_COMPAREOP_LESS, enable_depth_test: true,
+    enable_depth_write: true, enable_stencil_test: false
+  )
+  mPipeInfo.target_info = SDL_GPUGraphicsPipelineTargetInfo(
+    color_target_descriptions: addr colorDesc, num_color_targets: 1'u32,
+    depth_stencil_format: SDL_GPU_TEXTUREFORMAT_D32_FLOAT, has_depth_stencil_target: true
+  )
+  res.mesh = SDL_CreateGPUGraphicsPipeline(dev, addr mPipeInfo)
 
   var smPipeInfo = mPipeInfo
   smPipeInfo.fragment_shader = sFrag
-  smPipeInfo.target_info = stPipeInfo.target_info
-  result.shadowMesh = SDL_CreateGPUGraphicsPipeline(dev, addr smPipeInfo)
+  smPipeInfo.target_info = SDL_GPUGraphicsPipelineTargetInfo(
+    color_target_descriptions: nil, num_color_targets: 0'u32,
+    depth_stencil_format: SDL_GPU_TEXTUREFORMAT_D32_FLOAT, has_depth_stencil_target: true
+  )
+  res.shadowMesh = SDL_CreateGPUGraphicsPipeline(dev, addr smPipeInfo)
 
+proc createGpuPipelines(dev: ptr SDL_GPUDevice; shaderDir: string;
+                        colorFmt: cint): GpuPipelines =
+  result = default(GpuPipelines)
+  let tVert = loadSpirvShader(dev, shaderDir & "/terrain.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 1'u32, 1'u32)
+  let tFrag = loadSpirvShader(dev, shaderDir & "/terrain.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1'u32, 1'u32)
+  let mVert = loadSpirvShader(dev, shaderDir & "/mesh.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0'u32, 1'u32)
+  let mFrag = loadSpirvShader(dev, shaderDir & "/mesh.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1'u32, 1'u32)
+  let sFrag = loadSpirvShader(dev, shaderDir & "/shadow.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 0'u32, 0'u32)
+  if tVert == nil or tFrag == nil or mVert == nil or mFrag == nil or sFrag == nil:
+    return
+  createTerrainPipelines(dev, tVert, tFrag, sFrag, colorFmt, result)
+  createMeshPipelines(dev, mVert, mFrag, sFrag, colorFmt, result)
   SDL_ReleaseGPUShader(dev, tVert); SDL_ReleaseGPUShader(dev, tFrag)
   SDL_ReleaseGPUShader(dev, mVert); SDL_ReleaseGPUShader(dev, mFrag)
   SDL_ReleaseGPUShader(dev, sFrag)
@@ -1543,8 +1568,7 @@ proc sampleLocalInput(cfg: ClientConfig; app: var ClientApp; curSlot, f: int;
                       pol: PpoPolicy; fallbackBot: ScriptedBotPolicy;
                       padPtr: nil pointer): NetInput =
   if cfg.mode == cmSpectate:
-    let a0 = chooseAiAction(pol, fallbackBot, buildObsForTank(app.world[], 0))
-    return packInput(a0[0], a0[1], Radians(0.0'f32), false, false, false)
+    return decideDuelInput(pol, fallbackBot, app.world[], 0)
   if cfg.headless:
     let aL = chooseAiAction(pol, fallbackBot, buildObsForTank(app.world[], curSlot))
     return packInput(aL[0], aL[1], Radians(float32(f) * 0.02'f32), (f == 60 and curSlot == 0), false, false)
@@ -1568,8 +1592,7 @@ proc sendAndPredictRemote(session: NetSession; app: var ClientApp; f, sendFrame:
     if app.remoteKnown[f] != 0'u8: return app.remoteInps[f]
     app.remoteInps[f] = app.lastRemote
     return app.lastRemote
-  let a1 = chooseAiAction(pol, fallbackBot, buildObsForTank(app.world[], 1))
-  let rInp = packInput(a1[0], a1[1], aimYawTowardNextGate(app.world[], 1), false, false, false)
+  let rInp = decideDuelInput(pol, fallbackBot, app.world[], 1)
   app.remoteInps[f] = rInp
   app.remoteKnown[f] = 1'u8
   result = rInp

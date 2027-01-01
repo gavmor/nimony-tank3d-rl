@@ -223,6 +223,8 @@ proc initClientWorld*(w: var ClientWorld; domainRand: int32) =
   w.soilParams = defaultSoilParams()
   w.winner = -1'i8
   var rng = 0x517CC1B727220A95'u64
+  if domainRand != 0'i32:
+    rng = rng xor (uint64(domainRand) * 0x9E3779B97F4A7C15'u64)
   initCircuit(w.grid, rng, domainRand)
 
   let spawns: array[2, array[2, float32]] = [[30.5'f32, 8.8'f32], [29.5'f32, 12.8'f32]]

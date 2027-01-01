@@ -23,7 +23,7 @@ done
 cp "$REPO_ROOT/build/libtank3d_env.so" "$STAGE/libtank3d_env.so"
 
 # Runtime assets, SPIR-V shaders, standalone browser racer & docs
-cp "$REPO_ROOT/assets/ppo_weights_h48.bin" "$STAGE/assets/"
+cp "$REPO_ROOT/assets/"*.bin "$STAGE/assets/"
 if [ -f "$REPO_ROOT/assets/tank.glb" ]; then
   cp "$REPO_ROOT/assets/tank.glb" "$STAGE/assets/"
 fi

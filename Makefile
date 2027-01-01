@@ -42,6 +42,11 @@ ppo-bench:
 	@mkdir -p build
 	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) -d:useBlas -d:blasParChunks -d:bench -r train_ppo.nim
 
+ppo-selfplay:
+	@mkdir -p build
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) -o:build/train_selfplay train_selfplay.nim
+	OPENBLAS_NUM_THREADS=1 ./build/train_selfplay
+
 ppo-native-n:
 	@mkdir -p build
 	$(NIMONY) n --opt:speed -r train_ppo.nim
