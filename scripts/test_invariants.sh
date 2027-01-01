@@ -102,4 +102,7 @@ discard badStep()
 EOF
 expect_compile_error "nif_sim_purity" "deterministicSim violation: forbidden call 'newSeq'" "$TMP_DIR/t6_nif_plugin.nim"
 
-echo "ALL 6 COMPILE-TIME INVARIANT PROOFS PASSED!"
+# 7. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
+python3 "$REPO_ROOT/scripts/check_flmm.py" --repo "$REPO_ROOT" --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
+
+echo "ALL 6 COMPILE-TIME INVARIANT PROOFS + 5/5 FLMM GATE PASSED!"
