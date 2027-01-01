@@ -330,7 +330,7 @@ proc SDL_DownloadFromGPUTexture*(copy_pass: ptr SDL_GPUCopyPass; source: ptr SDL
 proc SDL_EndGPUCopyPass*(copy_pass: ptr SDL_GPUCopyPass) {.importc, header: SdlHdr.}
 
 proc SDL_BeginGPURenderPass*(command_buffer: ptr SDL_GPUCommandBuffer;
-                             color_target_infos: ptr SDL_GPUColorTargetInfo; num_color_targets: uint32;
+                             color_target_infos: nil ptr SDL_GPUColorTargetInfo; num_color_targets: uint32;
                              depth_stencil_target_info: nil ptr SDL_GPUDepthStencilTargetInfo): nil ptr SDL_GPURenderPass {.importc, header: SdlHdr.}
 proc SDL_BindGPUGraphicsPipeline*(render_pass: ptr SDL_GPURenderPass; graphics_pipeline: ptr SDL_GPUGraphicsPipeline) {.importc, header: SdlHdr.}
 proc SDL_BindGPUVertexBuffers*(render_pass: ptr SDL_GPURenderPass; first_slot: uint32;
@@ -338,6 +338,9 @@ proc SDL_BindGPUVertexBuffers*(render_pass: ptr SDL_GPURenderPass; first_slot: u
 proc SDL_BindGPUIndexBuffer*(render_pass: ptr SDL_GPURenderPass; binding: ptr SDL_GPUBufferBinding; index_element_size: cint) {.importc, header: SdlHdr.}
 proc SDL_BindGPUVertexSamplers*(render_pass: ptr SDL_GPURenderPass; first_slot: uint32;
                                 texture_sampler_bindings: ptr SDL_GPUTextureSamplerBinding; num_bindings: uint32) {.importc, header: SdlHdr.}
+proc SDL_BindGPUFragmentSamplers*(render_pass: ptr SDL_GPURenderPass; first_slot: uint32;
+                                  texture_sampler_bindings: ptr SDL_GPUTextureSamplerBinding; num_bindings: uint32) {.importc, header: SdlHdr.}
+proc SDL_GetGPUShaderFormats*(device: ptr SDL_GPUDevice): uint32 {.importc, header: SdlHdr.}
 proc SDL_PushGPUVertexUniformData*(command_buffer: ptr SDL_GPUCommandBuffer; slot_index: uint32;
                                    data: pointer; length: uint32) {.importc, header: SdlHdr.}
 proc SDL_PushGPUFragmentUniformData*(command_buffer: ptr SDL_GPUCommandBuffer; slot_index: uint32;

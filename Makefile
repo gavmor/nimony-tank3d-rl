@@ -57,11 +57,11 @@ rollback:
 shaders:
 	@mkdir -p build/shaders
 	@if command -v glslc >/dev/null 2>&1; then \
-	  for s in terrain.vert terrain.frag mesh.vert mesh.frag; do \
+	  for s in terrain.vert terrain.frag mesh.vert mesh.frag shadow.frag; do \
 	    glslc shaders/$$s -o build/shaders/$$s.spv; \
 	  done; \
 	elif command -v glslangValidator >/dev/null 2>&1; then \
-	  for s in terrain.vert terrain.frag mesh.vert mesh.frag; do \
+	  for s in terrain.vert terrain.frag mesh.vert mesh.frag shadow.frag; do \
 	    glslangValidator -V shaders/$$s -o build/shaders/$$s.spv; \
 	  done; \
 	else \

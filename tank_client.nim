@@ -34,6 +34,7 @@ import client_hud
 import gamepad
 import wan_replay
 import cgltf
+import vfx
 when defined(hud):
   import cimgui
 when defined(audio):
@@ -42,6 +43,7 @@ when defined(audio):
 const
   WinWInit = 1280
   WinHInit = 720
+  ShadowSize = 1024'u32
 
 type
   Mat4 = array[16, float32]
@@ -59,6 +61,7 @@ type
   FragUbo = object
     camPos: Vec4
     fogCol: Vec4
+    lightVP: Mat4
 
   ClientMode = enum
     cmVsAi, cmSpectate, cmHost, cmJoin
@@ -83,9 +86,13 @@ type
     soilTex: ptr SDL_GPUTexture
     soilSampler: ptr SDL_GPUSampler
     soilTransfer: ptr SDL_GPUTransferBuffer
+    shadowTex: ptr SDL_GPUTexture
+    shadowSampler: ptr SDL_GPUSampler
     readbackBuf: nil ptr SDL_GPUTransferBuffer
     terrainPipe: ptr SDL_GPUGraphicsPipeline
     meshPipe: ptr SDL_GPUGraphicsPipeline
+    shadowTerrainPipe: ptr SDL_GPUGraphicsPipeline
+    shadowMeshPipe: ptr SDL_GPUGraphicsPipeline
     terrainVbo: ptr SDL_GPUBuffer
     terrainIbo: ptr SDL_GPUBuffer
     terrainIdxCount: uint32
@@ -93,7 +100,7 @@ type
     aiHull, aiTurret: GpuMesh
     barrelMesh: GpuMesh
     activeGateMesh, idleGateMesh: GpuMesh
-    reticleMesh, shellMesh: GpuMesh
+    reticleMesh, shellMesh, particleMesh: GpuMesh
 
   GpuSession = object
     case
@@ -117,6 +124,20 @@ func mat4PerspZO(fovy: Radians; asp, nearZ, farZ: float32): Mat4 =
   result[10] = farZ * nf
   result[11] = -1.0'f32
   result[14] = (farZ * nearZ) * nf
+
+func mat4OrthoZO(l, r, b, t, nearZ, farZ: float32): Mat4 =
+  result = default(Mat4)
+  result[0] = 2.0'f32 / (r - l)
+  result[5] = 2.0'f32 / (t - b)
+  result[10] = 1.0'f32 / (nearZ - farZ)
+  result[12] = -(r + l) / (r - l)
+  result[13] = -(t + b) / (t - b)
+  result[14] = nearZ / (nearZ - farZ)
+  result[15] = 1.0'f32
+
+func mat4Scale(s: float32): Mat4 =
+  result = default(Mat4)
+  result[0] = s; result[5] = s; result[10] = s; result[15] = 1.0'f32
 
 func mat4LookAt(eye, ctr, up: Vec3): Mat4 =
   result = default(Mat4)
@@ -363,6 +384,12 @@ proc makeShellMesh(dev: ptr SDL_GPUDevice; ok: var bool): GpuMesh =
   let buf = createGpuMesh(dev, v, ok)
   result = GpuMesh(vbo: buf, vertCount: uint32(v.len div 9))
 
+proc makeParticleMesh(dev: ptr SDL_GPUDevice; ok: var bool): GpuMesh =
+  var v: seq[float32] = @[]
+  appendBox(v, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0)
+  let buf = createGpuMesh(dev, v, ok)
+  result = GpuMesh(vbo: buf, vertCount: uint32(v.len div 9))
+
 proc loadSpirvShader(dev: ptr SDL_GPUDevice; path: string; stage: cint;
                      numSamplers, numUniforms: uint32): nil ptr SDL_GPUShader =
   var bytes = readBinaryFile(path)
@@ -415,10 +442,17 @@ type
     sampler: nil ptr SDL_GPUSampler
     transfer: nil ptr SDL_GPUTransferBuffer
 
+  ShadowResources = object
+    ok: bool
+    tex: nil ptr SDL_GPUTexture
+    sampler: nil ptr SDL_GPUSampler
+
   GpuPipelines = object
     ok: bool
     terrain: nil ptr SDL_GPUGraphicsPipeline
     mesh: nil ptr SDL_GPUGraphicsPipeline
+    shadowTerrain: nil ptr SDL_GPUGraphicsPipeline
+    shadowMesh: nil ptr SDL_GPUGraphicsPipeline
 
   TerrainBuffers = object
     ok: bool
@@ -475,14 +509,38 @@ proc createSoilResources(dev: ptr SDL_GPUDevice): SoilResources =
   if not result.ok:
     echo "ERROR: failed to create soil GPU resources: ", SDL_GetError()
 
+proc createShadowResources(dev: ptr SDL_GPUDevice): ShadowResources =
+  result = default(ShadowResources)
+  var dInfo = default(SDL_GPUTextureCreateInfo)
+  dInfo.`type` = SDL_GPU_TEXTURETYPE_2D
+  dInfo.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT
+  dInfo.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET or SDL_GPU_TEXTUREUSAGE_SAMPLER
+  dInfo.width = ShadowSize
+  dInfo.height = ShadowSize
+  dInfo.layer_count_or_depth = 1'u32
+  dInfo.num_levels = 1'u32
+  dInfo.sample_count = SDL_GPU_SAMPLECOUNT_1
+  result.tex = SDL_CreateGPUTexture(dev, addr dInfo)
+
+  var smpInfo = default(SDL_GPUSamplerCreateInfo)
+  smpInfo.min_filter = SDL_GPU_FILTER_LINEAR
+  smpInfo.mag_filter = SDL_GPU_FILTER_LINEAR
+  smpInfo.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST
+  smpInfo.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
+  smpInfo.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
+  smpInfo.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
+  result.sampler = SDL_CreateGPUSampler(dev, addr smpInfo)
+  result.ok = result.tex != nil and result.sampler != nil
+
 proc createGpuPipelines(dev: ptr SDL_GPUDevice; shaderDir: string;
                         colorFmt: cint): GpuPipelines =
   result = default(GpuPipelines)
   let tVert = loadSpirvShader(dev, shaderDir & "/terrain.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 1'u32, 1'u32)
-  let tFrag = loadSpirvShader(dev, shaderDir & "/terrain.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 0'u32, 1'u32)
+  let tFrag = loadSpirvShader(dev, shaderDir & "/terrain.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1'u32, 1'u32)
   let mVert = loadSpirvShader(dev, shaderDir & "/mesh.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0'u32, 1'u32)
-  let mFrag = loadSpirvShader(dev, shaderDir & "/mesh.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 0'u32, 1'u32)
-  if tVert == nil or tFrag == nil or mVert == nil or mFrag == nil:
+  let mFrag = loadSpirvShader(dev, shaderDir & "/mesh.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1'u32, 1'u32)
+  let sFrag = loadSpirvShader(dev, shaderDir & "/shadow.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 0'u32, 0'u32)
+  if tVert == nil or tFrag == nil or mVert == nil or mFrag == nil or sFrag == nil:
     return
 
   var colorDesc = default(SDL_GPUColorTargetDescription)
@@ -511,6 +569,14 @@ proc createGpuPipelines(dev: ptr SDL_GPUDevice; shaderDir: string;
   )
   result.terrain = SDL_CreateGPUGraphicsPipeline(dev, addr tPipeInfo)
 
+  var stPipeInfo = tPipeInfo
+  stPipeInfo.fragment_shader = sFrag
+  stPipeInfo.target_info = SDL_GPUGraphicsPipelineTargetInfo(
+    color_target_descriptions: nil, num_color_targets: 0'u32,
+    depth_stencil_format: SDL_GPU_TEXTUREFORMAT_D32_FLOAT, has_depth_stencil_target: true
+  )
+  result.shadowTerrain = SDL_CreateGPUGraphicsPipeline(dev, addr stPipeInfo)
+
   var mVbDesc = SDL_GPUVertexBufferDescription(slot: 0'u32, pitch: 36'u32, input_rate: SDL_GPU_VERTEXINPUTRATE_VERTEX, instance_step_rate: 0'u32)
   var mAttrs: array[3, SDL_GPUVertexAttribute] = [
     SDL_GPUVertexAttribute(location: 0'u32, buffer_slot: 0'u32, format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offset: 0'u32),
@@ -525,9 +591,17 @@ proc createGpuPipelines(dev: ptr SDL_GPUDevice; shaderDir: string;
     vertex_attributes: addr mAttrs[0], num_vertex_attributes: 3'u32
   )
   result.mesh = SDL_CreateGPUGraphicsPipeline(dev, addr mPipeInfo)
+
+  var smPipeInfo = mPipeInfo
+  smPipeInfo.fragment_shader = sFrag
+  smPipeInfo.target_info = stPipeInfo.target_info
+  result.shadowMesh = SDL_CreateGPUGraphicsPipeline(dev, addr smPipeInfo)
+
   SDL_ReleaseGPUShader(dev, tVert); SDL_ReleaseGPUShader(dev, tFrag)
   SDL_ReleaseGPUShader(dev, mVert); SDL_ReleaseGPUShader(dev, mFrag)
-  result.ok = result.terrain != nil and result.mesh != nil
+  SDL_ReleaseGPUShader(dev, sFrag)
+  result.ok = result.terrain != nil and result.mesh != nil and
+              result.shadowTerrain != nil and result.shadowMesh != nil
   if not result.ok:
     echo "ERROR: SDL_CreateGPUGraphicsPipeline failed: ", SDL_GetError()
 
@@ -599,14 +673,18 @@ proc initGpuSession(shaderDir, modelPath: string; headless: bool): GpuSession =
   if not di.ok or dev == nil: return GpuDisabled()
 
   let soil = createSoilResources(dev)
+  let sh = createShadowResources(dev)
   let pipes = createGpuPipelines(dev, shaderDir, di.colorFmt)
   let tbuf = createTerrainBuffers(dev)
   let soilTex = soil.tex; let soilSampler = soil.sampler; let soilTransfer = soil.transfer
+  let shTex = sh.tex; let shSampler = sh.sampler
   let terrainPipe = pipes.terrain; let meshPipe = pipes.mesh
+  let shTerrainPipe = pipes.shadowTerrain; let shMeshPipe = pipes.shadowMesh
   let terrainVbo = tbuf.vbo; let terrainIbo = tbuf.ibo
-  if not (soil.ok and pipes.ok and tbuf.ok) or
+  if not (soil.ok and sh.ok and pipes.ok and tbuf.ok) or
      soilTex == nil or soilSampler == nil or soilTransfer == nil or
-     terrainPipe == nil or meshPipe == nil or terrainVbo == nil or terrainIbo == nil:
+     shTex == nil or shSampler == nil or terrainPipe == nil or meshPipe == nil or
+     shTerrainPipe == nil or shMeshPipe == nil or terrainVbo == nil or terrainIbo == nil:
     return GpuDisabled()
 
   var meshOk = true
@@ -615,7 +693,9 @@ proc initGpuSession(shaderDir, modelPath: string; headless: bool): GpuSession =
     dev: dev, win: di.win, headless: headless, w: w, h: h, colorFmt: di.colorFmt,
     offColorTex: di.offColorTex, depthTex: nil, depthW: 0'u32, depthH: 0'u32,
     soilTex: soilTex, soilSampler: soilSampler, soilTransfer: soilTransfer,
+    shadowTex: shTex, shadowSampler: shSampler,
     readbackBuf: di.readbackBuf, terrainPipe: terrainPipe, meshPipe: meshPipe,
+    shadowTerrainPipe: shTerrainPipe, shadowMeshPipe: shMeshPipe,
     terrainVbo: terrainVbo, terrainIbo: terrainIbo, terrainIdxCount: tbuf.idxCount,
     humanHull: loadOrMakeHull(dev, modelPath, 0.36, 0.55, 0.23, 0.85, 0.95, 0.25, meshOk, usedGltf),
     humanTurret: loadOrMakeTurret(dev, modelPath, 0.46, 0.67, 0.29, 0.95, 0.78, 0.18, meshOk),
@@ -625,7 +705,8 @@ proc initGpuSession(shaderDir, modelPath: string; headless: bool): GpuSession =
     activeGateMesh: makeGateMesh(dev, 0.14, 0.92, 0.46, true, meshOk),
     idleGateMesh: makeGateMesh(dev, 0.85, 0.68, 0.22, false, meshOk),
     reticleMesh: makeReticleMesh(dev, meshOk),
-    shellMesh: makeShellMesh(dev, meshOk)
+    shellMesh: makeShellMesh(dev, meshOk),
+    particleMesh: makeParticleMesh(dev, meshOk)
   )
   if usedGltf:
     echo "Loaded glTF 2.0 articulated tank: ", modelPath, " (hull=", rr.humanHull.vertCount,
@@ -660,8 +741,9 @@ proc uploadSoilTexture(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer; g: SoilGri
     SDL_EndGPUCopyPass(cp)
 
 proc drawGpuMesh(cmd: ptr SDL_GPUCommandBuffer; rp: ptr SDL_GPURenderPass;
-                 mesh: GpuMesh; vp, model: Mat4; emissive: float32) =
-  var ubo = MeshUbo(mvp: mat4Mul(vp, model), model: model, params: [emissive, 0.0'f32, 0.0'f32, 0.0'f32])
+                 mesh: GpuMesh; vp, model: Mat4; emissive: float32;
+                 tint: Vec3 = v3(0.0'f32, 0.0'f32, 0.0'f32)) =
+  var ubo = MeshUbo(mvp: mat4Mul(vp, model), model: model, params: [emissive, tint.x, tint.y, tint.z])
   SDL_PushGPUVertexUniformData(cmd, 0'u32, addr ubo, uint32(sizeof(MeshUbo)))
   var vbBind = SDL_GPUBufferBinding(buffer: mesh.vbo, offset: 0'u32)
   SDL_BindGPUVertexBuffers(rp, 0'u32, addr vbBind, 1'u32)
@@ -681,6 +763,12 @@ proc drawRenderTanks(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer; rp: ptr SDL_
 
     let barMat = mat4Mul(mat4Mul(turMat, mat4RotZ(tk.turretPitch)), mat4Translate(-tk.recoil * 0.42'f32, 0.0'f32, 0.0'f32))
     drawGpuMesh(cmd, rp, r.barrelMesh, vp, barMat, 0.0'f32)
+
+func computeSunVP(): Mat4 =
+  let ctr = v3(32.0'f32, 2.0'f32, 24.0'f32)
+  let eye = v3(32.0'f32 + 25.5'f32, 2.0'f32 + 48.0'f32, 24.0'f32 + 19.8'f32)
+  mat4Mul(mat4OrthoZO(-46.0'f32, 46.0'f32, -40.0'f32, 40.0'f32, 5.0'f32, 125.0'f32),
+          mat4LookAt(eye, ctr, v3(0.0'f32, 1.0'f32, 0.0'f32)))
 
 proc computeCameraPose(rs: RenderState; grid: SoilGrid; focusIdx: int;
                        camMode: CamMode; orbitYawOff: float32; tuning: HudTuning;
@@ -742,8 +830,8 @@ proc acquireRenderTarget(r: var GpuRenderer; cmd: ptr SDL_GPUCommandBuffer): Ren
   result.ok = true
 
 proc drawTerrainPass(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
-                     rp: ptr SDL_GPURenderPass; vp: Mat4) =
-  SDL_BindGPUGraphicsPipeline(rp, r.terrainPipe)
+                     rp: ptr SDL_GPURenderPass; pipe: ptr SDL_GPUGraphicsPipeline; vp: Mat4) =
+  SDL_BindGPUGraphicsPipeline(rp, pipe)
   var tUbo = TerrainUbo(vp: vp, gridInfo: [float32(GridW), float32(GridD), CellSize, 0.0'f32])
   SDL_PushGPUVertexUniformData(cmd, 0'u32, addr tUbo, uint32(sizeof(TerrainUbo)))
   var soilBind = SDL_GPUTextureSamplerBinding(texture: r.soilTex, sampler: r.soilSampler)
@@ -754,9 +842,36 @@ proc drawTerrainPass(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
   SDL_BindGPUIndexBuffer(rp, addr tiBind, SDL_GPU_INDEXELEMENTSIZE_16BIT)
   SDL_DrawGPUIndexedPrimitives(rp, r.terrainIdxCount, 1'u32, 0'u32, 0'i32, 0'u32)
 
+proc drawShadowPass(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
+                    rs: RenderState; lightVP: Mat4) =
+  var shDepth = default(SDL_GPUDepthStencilTargetInfo)
+  shDepth.texture = r.shadowTex
+  shDepth.clear_depth = 1.0'f32
+  shDepth.load_op = SDL_GPU_LOADOP_CLEAR
+  shDepth.store_op = SDL_GPU_STOREOP_STORE
+  shDepth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE
+  shDepth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE
+  let sp = SDL_BeginGPURenderPass(cmd, nil, 0'u32, addr shDepth)
+  if sp == nil: return
+  drawTerrainPass(r, cmd, sp, r.shadowTerrainPipe, lightVP)
+  SDL_BindGPUGraphicsPipeline(sp, r.shadowMeshPipe)
+  drawRenderTanks(r, cmd, sp, rs, lightVP)
+  SDL_EndGPURenderPass(sp)
+
+proc drawVfxParticles(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
+                      rp: ptr SDL_GPURenderPass; vfx: VfxSystem; vp: Mat4) =
+  for i in 0 ..< MaxParticles:
+    let p = vfx.particles[i]
+    if not p.active: continue
+    let frac = clampF(p.life / max(p.maxLife, 0.01'f32), 0.15'f32, 1.0'f32)
+    let sc = p.scale * frac
+    let m = mat4Mul(mat4Translate(p.pos.x, p.pos.y, p.pos.z), mat4Scale(sc))
+    drawGpuMesh(cmd, rp, r.particleMesh, vp, m, p.emissive, p.col)
+
 proc drawWorldMeshes(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
                      rp: ptr SDL_GPURenderPass; rs: RenderState; grid: SoilGrid;
-                     focusIdx: int; vp: Mat4; aimWorld: Vec3; showReticle: bool) =
+                     vfx: VfxSystem; focusIdx: int; vp: Mat4;
+                     aimWorld: Vec3; showReticle: bool) =
   SDL_BindGPUGraphicsPipeline(rp, r.meshPipe)
   let targetCp = int(rs.tanks[focusIdx].gateIdx) mod NumCps
   for i in 0 ..< NumCps:
@@ -783,6 +898,7 @@ proc drawWorldMeshes(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
       let sp = rs.shells[sIdx].pos
       let sy = Radians(float32(arctan2(float64(-rs.shells[sIdx].vel.z), float64(rs.shells[sIdx].vel.x))))
       drawGpuMesh(cmd, rp, r.shellMesh, vp, mat4Mul(mat4Translate(sp.x, sp.y, sp.z), mat4RotY(sy)), 1.0'f32)
+  drawVfxParticles(r, cmd, rp, vfx, vp)
 
 proc writePpmScreenshot(mappedPx: pointer; tw, th: uint32; outShotPath: string) =
   let pixels = cast[ptr UncheckedArray[uint8]](mappedPx)
@@ -825,8 +941,8 @@ proc submitAndReadback(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
       writePpmScreenshot(mappedPx, tw, th, outShotPath)
     SDL_UnmapGPUTransferBuffer(r.dev, rbBuf)
 
-proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: int;
-                 camMode: CamMode; orbitYawOff: float32; tuning: var HudTuning;
+proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; vfx: VfxSystem;
+                 focusIdx: int; camMode: CamMode; orbitYawOff: float32; tuning: var HudTuning;
                  telem: var HudTelemetry; soilParams: var SoilParams;
                  menuBufs: var HudMenuBufs; session: NetSession;
                  hudActions: var HudActions;
@@ -850,6 +966,9 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: 
   prepareClientHud(r.headless, cmd, tw, th, rs, focusIdx, tuning, telem,
                    soilParams, menuBufs, session, hudActions)
 
+  let lightVP = computeSunVP()
+  drawShadowPass(r, cmd, rs, lightVP)
+
   var eye, ctr = default(Vec3)
   computeCameraPose(rs, grid, focusIdx, camMode, orbitYawOff, tuning, overYaw, overPitch, overDist, eye, ctr)
   let fovy = if camMode == camGunner: Radians(0.85'f32) else: Radians(0.78'f32)
@@ -868,10 +987,14 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: 
 
   let rp = SDL_BeginGPURenderPass(cmd, addr colorInfo, 1'u32, addr depthInfo)
   if rp != nil:
-    var fUbo = FragUbo(camPos: [eye.x, eye.y, eye.z, 1.0'f32], fogCol: [0.08'f32, 0.12'f32, 0.18'f32, 1.0'f32])
+    var fUbo = FragUbo(camPos: [eye.x, eye.y, eye.z, 1.0'f32],
+                       fogCol: [0.08'f32, 0.12'f32, 0.18'f32, 1.0'f32],
+                       lightVP: lightVP)
     SDL_PushGPUFragmentUniformData(cmd, 0'u32, addr fUbo, uint32(sizeof(FragUbo)))
-    drawTerrainPass(r, cmd, rp, vp)
-    drawWorldMeshes(r, cmd, rp, rs, grid, focusIdx, vp, aimWorld, showReticle)
+    var shBind = SDL_GPUTextureSamplerBinding(texture: r.shadowTex, sampler: r.shadowSampler)
+    SDL_BindGPUFragmentSamplers(rp, 0'u32, addr shBind, 1'u32)
+    drawTerrainPass(r, cmd, rp, r.terrainPipe, vp)
+    drawWorldMeshes(r, cmd, rp, rs, grid, vfx, focusIdx, vp, aimWorld, showReticle)
     SDL_EndGPURenderPass(rp)
 
   when defined(hud):
@@ -1005,6 +1128,7 @@ type
     menuBufs: HudMenuBufs
     hudActions: HudActions
     wan: WanSyncState
+    vfx: VfxSystem
     repFrames: seq[ReplayFrame]
     repMode: bool
     camMode: CamMode
@@ -1149,6 +1273,7 @@ proc initClientApp(cfg: ClientConfig): ClientApp =
     menuBufs: initHudMenuBufs(cfg.hostIp, $cfg.port, cfg.roomCode),
     hudActions: default(HudActions),
     wan: initWanSync(int32(cfg.inputDelay)),
+    vfx: initVfxSystem(),
     repFrames: @[], repMode: false,
     camMode: cfg.initCam, orbitYawOff: 0.0'f32,
     overYaw: -1.42'f32, overPitch: 0.80'f32, overDist: 52.0'f32, dragging: false,
@@ -1168,6 +1293,7 @@ proc resetMatchWorld(app: var ClientApp; keepSoilParams: bool) =
   copyWorld(app.ring[0], app.world[])
   for i in 0 ..< MaxFramesBuf: app.remoteKnown[i] = 0'u8
   app.wan = initWanSync(delayN)
+  app.vfx = initVfxSystem()
   seedInputDelaySlots(app)
   app.visualErr = [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)]
   app.lastRemote = default(NetInput)
@@ -1196,7 +1322,7 @@ proc renderIfActive(gpuSess: var GpuSession; app: var ClientApp; rs: RenderState
   case gpuSess
   of GpuDisabled(): discard
   of GpuActive(r):
-    renderScene(r, rs, app.world.grid, focusIdx, app.camMode, orbitYawOff, app.tuning,
+    renderScene(r, rs, app.world.grid, app.vfx, focusIdx, app.camMode, orbitYawOff, app.tuning,
                 app.telem, app.world.soilParams, app.menuBufs, session, app.hudActions,
                 app.overYaw, app.overPitch, app.overDist,
                 app.aimWorld, showReticle, app.lastVp, shotPath, vidFile)
@@ -1225,6 +1351,8 @@ proc runHeadlessOfflineCapture(cfg: ClientConfig; app: var ClientApp; gpuSess: v
     let inp0 = packInput(a0[0], a0[1], aimYawTowardNextGate(app.world[], 0), fire0, false, false)
     let inp1 = packInput(a1[0], a1[1], aimYawTowardNextGate(app.world[], 1), fire1, false, false)
     advanceBackend(app.world[], app.prevWorld[], inp0, inp1, app.audioQ)
+    ingestVfxQueue(app.vfx, app.audioQ, app.world.tanks)
+    stepVfx(app.vfx, 1.0'f32 / 30.0'f32)
     when defined(audio):
       let ap = cast[ptr AudioEngine](audioPtr)
       let lFwd = rotVec(app.world.tanks[0].q, v3(1.0'f32, 0.0'f32, 0.0'f32))
@@ -1568,6 +1696,8 @@ proc renderInteractiveFrame(cfg: ClientConfig; app: var ClientApp; session: NetS
   of GpuDisabled(): app.audioQ.len = 0
   of GpuActive(r):
     decayVisualError(app.visualErr, app.tuning.smoothingRate, renderDtSec)
+    ingestVfxQueue(app.vfx, app.audioQ, app.world.tanks)
+    stepVfx(app.vfx, renderDtSec)
     let alpha = clampF(float32(accumMs / 33.3333), 0.0'f32, 1.0'f32)
     let rs = interpolate(app.prevWorld[], app.world[], alpha, app.visualErr)
     if padPtr != nil:
@@ -1585,7 +1715,7 @@ proc renderInteractiveFrame(cfg: ClientConfig; app: var ClientApp; session: NetS
     else:
       discard audioPtr; app.audioQ.len = 0
     updateTelemetry(app, rs, alpha, cfg.localSlot)
-    renderScene(r, rs, app.world.grid, cfg.localSlot, app.camMode, app.orbitYawOff,
+    renderScene(r, rs, app.world.grid, app.vfx, cfg.localSlot, app.camMode, app.orbitYawOff,
                 app.tuning, app.telem, app.world.soilParams, app.menuBufs, session,
                 app.hudActions, app.overYaw, app.overPitch, app.overDist,
                 app.aimWorld, cfg.mode != cmSpectate, app.lastVp, "")
@@ -1605,6 +1735,8 @@ proc renderInteractiveFrame(cfg: ClientConfig; app: var ClientApp; session: NetS
 proc renderHeadlessFrame(cfg: ClientConfig; app: var ClientApp; session: NetSession;
                          gpuSess: var GpuSession; vidFile: var File; vidOpen: bool;
                          audioPtr: nil pointer) =
+  ingestVfxQueue(app.vfx, app.audioQ, app.world.tanks)
+  stepVfx(app.vfx, 1.0'f32 / 30.0'f32)
   when defined(audio):
     let ap = cast[ptr AudioEngine](audioPtr)
     let lFwd = rotVec(app.world.tanks[cfg.localSlot].q, v3(1.0'f32, 0.0'f32, 0.0'f32))
