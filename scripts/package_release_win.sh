@@ -6,7 +6,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${1:-dev}"
-MINGW_BIN="${MINGW_BIN:-/mingw64/bin}"
+MINGW_BIN="${MINGW_BIN:-/ucrt64/bin}"
 DIST_DIR="$REPO_ROOT/build/dist"
 PKG_NAME="nimony-tank3d-rl-${VERSION}-windows-x86_64"
 STAGE="$DIST_DIR/$PKG_NAME"

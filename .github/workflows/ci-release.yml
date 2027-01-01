@@ -150,7 +150,7 @@ jobs:
 
   build-macos:
     name: Build, Verify & Package (macOS arm64 Metal)
-    runs-on: macos-15
+    runs-on: macos-latest
     env:
       SDL3_PREFIX: /Users/runner/sdl3
       DEPS_DIR: /Users/runner/deps
@@ -250,18 +250,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup MSYS2 MINGW64 toolchain (GCC, SDL3, ENet, glslang, spirv-cross)
+      - name: Setup MSYS2 UCRT64 toolchain (GCC, SDL3, glslang, spirv-cross)
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: false
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-sdl3
-            mingw-w64-x86_64-enet
-            mingw-w64-x86_64-glslang
-            mingw-w64-x86_64-spirv-cross
-            mingw-w64-x86_64-python
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-glslang
+            mingw-w64-ucrt-x86_64-spirv-cross
+            mingw-w64-ucrt-x86_64-python
 
       - name: Compute release metadata
         id: meta
@@ -296,17 +295,17 @@ jobs:
           "
           rm -rf /tmp/nimony.zip /tmp/nimony-unpack
 
-      - name: Cache ImGui + miniaudio + cgltf static libs (Windows)
+      - name: Cache ImGui + miniaudio + cgltf + ENet static libs (Windows)
         id: cache-deps
         uses: actions/cache@v4
         with:
           path: C:\deps
-          key: deps-win-imgui1.93.1-ma0.11.26-cgltf1.15-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
+          key: deps-win-ucrt64-imgui1.93.1-ma0.11.26-cgltf1.15-enet1.3.18-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
 
-      - name: Build ImGui, miniaudio & cgltf static libraries
+      - name: Build ImGui, miniaudio, cgltf & ENet static libraries
         if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
-          SDL3_PREFIX=/mingw64 DEPS_DIR=/c/deps ./scripts/build_deps.sh
+          SDL3_PREFIX=/ucrt64 DEPS_DIR=/c/deps ./scripts/build_deps.sh
 
       - name: Verify zero lenientnils pragmas across repository
         run: |
@@ -322,8 +321,8 @@ jobs:
           DXC_FOUND="$(find '/c/Program Files (x86)/Windows Kits/10/bin' -path '*/x64/dxc.exe' 2>/dev/null | sort -V | tail -n 1 || true)"
           DXC="$DXC_FOUND" ./scripts/compile_shaders.sh
           mkdir -p build
-          export CPATH="C:/msys64/mingw64/include"
-          export LIBRARY_PATH="C:/msys64/mingw64/lib;C:/deps/lib"
+          export CPATH="C:/msys64/ucrt64/include;C:/deps/include"
+          export LIBRARY_PATH="C:/msys64/ucrt64/lib;C:/deps/lib"
           nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/enet_rollback.exe enet_rollback.nim
           nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/tank_client.exe tank_client.nim
           nimony c --opt:speed --cpuPreset:x86-64-v3 -d:hud -o:build/tank_client_hud.exe tank_client.nim
@@ -334,11 +333,11 @@ jobs:
       - name: Run 7 negative compile-time invariant proofs & 5/5 FLMM gate
         run: |
           export PATH="/c/nimony/bin:$PATH"
-          SDL3_PREFIX=/mingw64 ./scripts/test_invariants.sh
+          SDL3_PREFIX=/ucrt64 ./scripts/test_invariants.sh
 
       - name: Package portable Windows x86_64 release zip
         run: |
-          ./scripts/package_release_win.sh "${{ steps.meta.outputs.tag }}"
+          MINGW_BIN=/ucrt64/bin ./scripts/package_release_win.sh "${{ steps.meta.outputs.tag }}"
 
       - name: Upload Windows release bundle
         uses: actions/upload-artifact@v4

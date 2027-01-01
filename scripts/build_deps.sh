@@ -15,7 +15,7 @@ MINIAUDIO_VER="0.11.26"
 CGLTF_VER="1.15"
 
 if [[ "$UNAME_S" == MINGW* || "$UNAME_S" == MSYS* ]]; then
-  SDL3_PREFIX="${SDL3_PREFIX:-/mingw64}"
+  SDL3_PREFIX="${SDL3_PREFIX:-/ucrt64}"
 else
   SDL3_PREFIX="${SDL3_PREFIX:-$HOME/sdl3}"
 fi
@@ -40,7 +40,7 @@ else
   SDL3_LIB_CHECK="$SDL3_PREFIX/lib/libSDL3.so"
 fi
 
-mkdir -p "$SDL3_PREFIX" "$DEPS_DIR/imgui" "$DEPS_DIR/miniaudio" "$DEPS_DIR/cgltf" "$DEPS_LIB" "$WORK_DIR"
+mkdir -p "$SDL3_PREFIX" "$DEPS_DIR/imgui" "$DEPS_DIR/miniaudio" "$DEPS_DIR/cgltf" "$DEPS_DIR/include" "$DEPS_LIB" "$WORK_DIR"
 
 # 1. Build SDL 3.4.22 if not already installed in $SDL3_PREFIX
 if [ ! -f "$SDL3_LIB_CHECK" ] && [ ! -f "$SDL3_PREFIX/include/SDL3/SDL.h" ]; then
@@ -114,6 +114,27 @@ fi
 echo "=== Building libgltf_tank.a -> $DEPS_LIB ==="
 "$CC_BIN" -O2 -I"$DEPS_DIR/cgltf" -c "$REPO_ROOT/third_party/cgltf_shim.c" -o "$WORK_DIR/cgltf_shim.o"
 ar rcs "$DEPS_LIB/libgltf_tank.a" "$WORK_DIR/cgltf_shim.o"
+
+# 5. On Windows (MSYS2), compile ENet v1.3.18 directly into static libenet.a
+if [[ "$UNAME_S" == MINGW* || "$UNAME_S" == MSYS* ]]; then
+  ENET_VER="1.3.18"
+  if [ ! -f "$DEPS_LIB/libenet.a" ] || [ ! -f "$DEPS_DIR/include/enet/enet.h" ]; then
+    echo "=== Building static ENet v$ENET_VER -> $DEPS_LIB/libenet.a ==="
+    curl -fsSL "https://github.com/lsalzman/enet/archive/refs/tags/v${ENET_VER}.tar.gz" \
+      -o "$WORK_DIR/enet.tar.gz"
+    rm -rf "$WORK_DIR/enet-${ENET_VER}" "$WORK_DIR/enet-obj"
+    tar -xzf "$WORK_DIR/enet.tar.gz" -C "$WORK_DIR"
+    mkdir -p "$WORK_DIR/enet-obj" "$DEPS_DIR/include"
+    cp -r "$WORK_DIR/enet-${ENET_VER}/include/enet" "$DEPS_DIR/include/"
+    ENET_OBJS=()
+    for src in callbacks.c compress.c host.c list.c packet.c peer.c protocol.c win32.c; do
+      obj="$WORK_DIR/enet-obj/${src%.c}.o"
+      "$CC_BIN" -O2 -I"$WORK_DIR/enet-${ENET_VER}/include" -c "$WORK_DIR/enet-${ENET_VER}/$src" -o "$obj"
+      ENET_OBJS+=("$obj")
+    done
+    ar rcs "$DEPS_LIB/libenet.a" "${ENET_OBJS[@]}"
+  fi
+fi
 
 ls -lh "$DEPS_LIB/libimgui_sdl3.a" "$DEPS_LIB/libminiaudio_tank.a" "$DEPS_LIB/libgltf_tank.a"
 echo "=== Dependencies ready ($UNAME_S) ==="
