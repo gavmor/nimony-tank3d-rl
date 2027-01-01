@@ -36,6 +36,32 @@ const
   WheelRadius* = 0.45'f32
   SuspRestLen* = 0.72'f32
 
+  NumBodyPts* = 19
+  # Local contact spheres (x, y, z, radius) covering the entire tank body:
+  # belly pan (3), front nose/glacis (3), rear stern (3), side skirts (2),
+  # upper hull deck corners (4), and turret (4).
+  BodyPts*: array[NumBodyPts, array[4, float32]] = [
+    [ 0.00'f32, -0.28'f32,  0.00'f32, 0.20'f32],
+    [ 1.10'f32, -0.22'f32,  0.00'f32, 0.20'f32],
+    [-1.10'f32, -0.22'f32,  0.00'f32, 0.20'f32],
+    [ 2.00'f32,  0.04'f32,  0.00'f32, 0.26'f32],
+    [ 1.95'f32,  0.00'f32, -0.82'f32, 0.28'f32],
+    [ 1.95'f32,  0.00'f32,  0.82'f32, 0.28'f32],
+    [-1.90'f32,  0.04'f32,  0.00'f32, 0.26'f32],
+    [-1.85'f32,  0.00'f32, -0.82'f32, 0.28'f32],
+    [-1.85'f32,  0.00'f32,  0.82'f32, 0.28'f32],
+    [ 0.00'f32,  0.04'f32, -1.32'f32, 0.30'f32],
+    [ 0.00'f32,  0.04'f32,  1.32'f32, 0.30'f32],
+    [ 1.22'f32,  0.22'f32, -0.82'f32, 0.26'f32],
+    [ 1.22'f32,  0.22'f32,  0.82'f32, 0.26'f32],
+    [-1.62'f32,  0.22'f32, -0.82'f32, 0.26'f32],
+    [-1.62'f32,  0.22'f32,  0.82'f32, 0.26'f32],
+    [ 0.35'f32,  0.74'f32, -0.45'f32, 0.34'f32],
+    [ 0.35'f32,  0.74'f32,  0.45'f32, 0.34'f32],
+    [-0.75'f32,  0.74'f32, -0.45'f32, 0.34'f32],
+    [-0.75'f32,  0.74'f32,  0.45'f32, 0.34'f32]
+  ]
+
 type
   Vec3* = object
     x*, y*, z*: float32
@@ -293,6 +319,19 @@ proc sampleSoilObs*(g: SoilGrid; wx, wz: float32;
   softOut = bilerp4(g.softness[i00], g.softness[i10], g.softness[i01], g.softness[i11], fx, fz)
   rutOut = bilerp4(g.rutDepth[i00], g.rutDepth[i10], g.rutDepth[i01], g.rutDepth[i11], fx, fz)
 
+proc sampleSoilHeight*(g: SoilGrid; wx, wz: float32): float32 {.inline.} =
+  ## Fast bilinear height-only probe for culling non-colliding body contacts.
+  let cx = clampF(wx / CellSize, 1.0'f32, float32(GridW - 3))
+  let cz = clampF(wz / CellSize, 1.0'f32, float32(GridD - 3))
+  let ix = int(cx)
+  let iz = int(cz)
+  let i00 = cellIdx(ix, iz)
+  let i10 = cellIdx(ix + 1, iz)
+  let i01 = cellIdx(ix, iz + 1)
+  let i11 = cellIdx(ix + 1, iz + 1)
+  bilerp4(g.height[i00], g.height[i10], g.height[i01], g.height[i11],
+          cx - float32(ix), cz - float32(iz))
+
 func inRutBounds(ix, iz: int): bool {.inline.} =
   ix >= 2 and ix < GridW - 2 and iz >= 2 and iz < GridD - 2
 
@@ -327,6 +366,44 @@ proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
   let slipTerm = 0.40'f32 + clampF(slipSpeed * 0.22'f32, 0.0'f32, 2.2'f32)
   let churnBoost = 1.0'f32 + min(g.rutDepth[idx] * 0.85'f32, 0.95'f32)
   var delta = soft * soft * pressureTerm * slipTerm * churnBoost * sp.sinkageRate
+  if delta < 0.0005'f32:
+    return
+  if curDepth + delta > maxDepth:
+    delta = maxDepth - curDepth
+
+  g.height[idx] -= delta
+  g.rutDepth[idx] += delta
+  carvedTotal += delta
+  if g.rutDepth[idx] > maxRut:
+    maxRut = g.rutDepth[idx]
+
+  depositRutBerm(g, ix, iz, sideDirX, sideDirZ, delta * sp.bermRatio)
+
+  if g.softness[idx] > 0.45'f32:
+    g.softness[idx] = min(0.98'f32, g.softness[idx] + delta * sp.thixotropy)
+
+proc carveBodyImpact*(g: var SoilGrid; wx, wz: float32;
+                      loadN, scrapeSpeed, pen, soft: float32;
+                      sideDirX, sideDirZ: float32;
+                      carvedTotal: var float32; maxRut: var float32;
+                      sp: SoilParams = DefaultSoilParams) =
+  ## Deforms soil beneath any colliding hull/turret body point (impacts, plowing, scraping).
+  let ix = int(wx / CellSize + 0.5'f32)
+  let iz = int(wz / CellSize + 0.5'f32)
+  if not inRutBounds(ix, iz):
+    return
+
+  let idx = cellIdx(ix, iz)
+  let maxDepth = 0.25'f32 + soft * 1.15'f32
+  let curDepth = g.baseHeight[idx] - g.height[idx]
+  if curDepth >= maxDepth:
+    return
+
+  let softTerm = max(soft * soft, 0.14'f32)
+  let pressureTerm = clampF(loadN / 11000.0'f32, 0.0'f32, 2.0'f32)
+  let scrapeTerm = 0.08'f32 + clampF(scrapeSpeed * 0.25'f32, 0.0'f32, 2.4'f32)
+  let penBoost = 1.0'f32 + clampF(pen * 0.8'f32, 0.0'f32, 0.6'f32)
+  var delta = softTerm * pressureTerm * scrapeTerm * penBoost * sp.sinkageRate
   if delta < 0.0005'f32:
     return
   if curDepth + delta > maxDepth:
@@ -403,22 +480,83 @@ proc stepWheelContact(g: var SoilGrid; t: Tank3D; wi: int;
     carveMultiPassRut(g, wPos.x, wPos.z, fNorm, abs(slip), soft, right.x, right.z, carvedTotal, maxRut, sp)
     rutAccum += rut
 
-proc applyBellyContact(g: SoilGrid; t: var Tank3D;
-                       force, torque: var Vec3; sp: SoilParams) =
-  var hullH, hullSoft, hullRut = 0.0'f32
-  var hullN = v3(0.0'f32, 1.0'f32, 0.0'f32)
-  sampleSoil(g, t.pos.x, t.pos.z, hullH, hullSoft, hullRut, hullN)
-  let bellyPen = hullH - (t.pos.y - 0.48'f32)
-  if bellyPen > 0.0'f32:
-    t.bellyDrag = bellyPen
-    let bellyLift = bellyPen * 16000.0'f32 - dot(t.vel, hullN) * 3500.0'f32
-    if bellyLift > 0.0'f32:
-      force = force + hullN * bellyLift
-    let dragK = (2600.0'f32 + 4800.0'f32 * hullSoft) * clampF(bellyPen * 2.5'f32, 0.0'f32, 1.6'f32) * sp.bellyDragScale
-    force = force - t.vel * dragK
-    torque = torque - t.angVel * (dragK * 0.45'f32)
+proc bodyBermDir(vTan, rWorld, right: Vec3; sx, sz: var float32) {.inline.} =
+  let hSpd2 = vTan.x * vTan.x + vTan.z * vTan.z
+  if hSpd2 > 0.04'f32:
+    let invH = 1.0'f32 / float32(sqrt(float64(hSpd2)))
+    sx = -vTan.z * invH
+    sz = vTan.x * invH
   else:
-    t.bellyDrag = 0.0'f32
+    let rSpd2 = rWorld.x * rWorld.x + rWorld.z * rWorld.z
+    if rSpd2 > 0.04'f32:
+      let invR = 1.0'f32 / float32(sqrt(float64(rSpd2)))
+      sx = rWorld.x * invR
+      sz = rWorld.z * invR
+    else:
+      sx = right.x
+      sz = right.z
+
+proc computeBodyForce(pVel, gN: Vec3; pen, soft: float32; sp: SoilParams;
+                      fNormOut, scrapeOut: var float32; vTanOut: var Vec3): Vec3 =
+  let clampedPen = clampF(pen, 0.0'f32, 0.90'f32)
+  let vNorm = dot(pVel, gN)
+  let stiff = 16000.0'f32 * (1.0'f32 - 0.45'f32 * soft)
+  let damp = 2400.0'f32 * (1.0'f32 + 0.45'f32 * soft)
+  var fNorm = clampedPen * stiff - vNorm * damp
+  if fNorm < 0.0'f32: fNorm = 0.0'f32
+  fNormOut = fNorm
+
+  let vTan = pVel - gN * vNorm
+  vTanOut = vTan
+  let vTanSq = lenSq(vTan)
+  let vTanSpd = if vTanSq > 1e-8'f32: float32(sqrt(float64(vTanSq))) else: 0.0'f32
+  let impactSpd = if vNorm < 0.0'f32: -vNorm else: 0.0'f32
+  scrapeOut = vTanSpd + impactSpd * 1.6'f32
+
+  var fTan = v3(0.0'f32, 0.0'f32, 0.0'f32)
+  if vTanSpd > 1e-4'f32:
+    let muBody = 0.55'f32 + 0.35'f32 * soft
+    let plowK = (1200.0'f32 + 2400.0'f32 * soft) * clampF(pen * 2.5'f32, 0.0'f32, 1.5'f32) * sp.bellyDragScale
+    let rawDrag = min(vTanSpd * (1800.0'f32 + plowK), fNorm * muBody + vTanSpd * plowK)
+    let fDrag = min(rawDrag, vTanSpd * 3800.0'f32)
+    fTan = vTan * (-fDrag / vTanSpd)
+  result = gN * fNorm + fTan
+
+proc stepBodyPoint(g: var SoilGrid; t: Tank3D; bi: int; right: Vec3;
+                   force, torque: var Vec3; maxPen, carvedTotal, maxRut: var float32;
+                   sp: SoilParams) =
+  let bp = BodyPts[bi]
+  let rWorld = rotVec(t.q, v3(bp[0], bp[1], bp[2]))
+  let pWorld = t.pos + rWorld
+  let quickH = sampleSoilHeight(g, pWorld.x, pWorld.z)
+  if quickH <= pWorld.y - bp[3]:
+    return
+
+  var gH, soft, rut = 0.0'f32
+  var gN = v3(0.0'f32, 1.0'f32, 0.0'f32)
+  sampleSoil(g, pWorld.x, pWorld.z, gH, soft, rut, gN)
+  let pen = gH - (pWorld.y - bp[3])
+  if pen > maxPen:
+    maxPen = pen
+
+  let pVel = t.vel + cross(t.angVel, rWorld)
+  var fNorm, scrape = 0.0'f32
+  var vTan = v3(0.0'f32, 0.0'f32, 0.0'f32)
+  let pf = computeBodyForce(pVel, gN, pen, soft, sp, fNorm, scrape, vTan)
+  force = force + pf
+  torque = torque + cross(rWorld, pf)
+
+  var sx, sz = 0.0'f32
+  bodyBermDir(vTan, rWorld, right, sx, sz)
+  carveBodyImpact(g, pWorld.x, pWorld.z, fNorm, scrape, pen, soft, sx, sz, carvedTotal, maxRut, sp)
+
+proc applyBodyContacts(g: var SoilGrid; t: var Tank3D; right: Vec3;
+                       force, torque: var Vec3;
+                       carvedTotal, maxRut: var float32; sp: SoilParams) =
+  var maxPen = 0.0'f32
+  for bi in 0 ..< NumBodyPts:
+    stepBodyPoint(g, t, bi, right, force, torque, maxPen, carvedTotal, maxRut, sp)
+  t.bellyDrag = maxPen
 
 proc integrateTankBody(t: var Tank3D; force, torque: Vec3) =
   const
@@ -478,7 +616,7 @@ proc stepTank3D*(g: var SoilGrid; t: var Tank3D;
     stepWheelContact(g, t, wi, fwd, right, force, torque, rutAccum, carvedTotal, maxRut, sp)
 
   t.avgRutUnder = rutAccum / 6.0'f32
-  applyBellyContact(g, t, force, torque, sp)
+  applyBodyContacts(g, t, right, force, torque, carvedTotal, maxRut, sp)
   integrateTankBody(t, force, torque)
 
 proc checkpointDirDist(pos: Vec3; gateIdx: int;
