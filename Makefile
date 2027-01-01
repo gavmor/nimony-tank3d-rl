@@ -7,7 +7,7 @@ C_PRESET ?= --cpuPreset:x86-64-v3
 SDL3_PREFIX ?= $(shell if pkg-config --exists sdl3 2>/dev/null; then pkg-config --variable=prefix sdl3; elif [ -d "$$HOME/sdl3" ]; then echo "$$HOME/sdl3"; fi)
 DEPS_LIB ?= $(shell if [ -d "$$HOME/deps/lib" ]; then echo "$$HOME/deps/lib"; fi)
 
-.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test check-flmm deps test-invariants release-pkg play clean
+.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test check-flmm deps test-invariants release-pkg play clean
 
 all: lib
 
@@ -138,6 +138,22 @@ client-net-auth-test: client
 	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/auth_good.log); \
 	  test -n "$$H1" && test "$$H1" = "$$H2" && \
 	  echo "ENET ROOM-TOKEN AUTH VERIFIED (bad rejected, valid matched: $$H1)"
+
+client-wan-test: client
+	@mkdir -p build
+	$(NIMONY) c --opt:speed $(C_PRESET) -o:build/wan_test wan_test.nim
+	./build/wan_test
+	./build/tank_client --host 17428 --input-delay:1 --record-rep:build/ci_match.rep --max-frames:240 > build/wan_host.log 2>&1 & \
+	  PID_H=$$!; sleep 0.25; \
+	  ./build/tank_client --join 127.0.0.1 17428 --input-delay:1 --max-frames:240 > build/wan_join.log 2>&1 & \
+	  PID_J=$$!; wait $$PID_H; wait $$PID_J; \
+	  ./build/tank_client --play-rep:build/ci_match.rep --headless > build/wan_rep.log 2>&1; \
+	  cat build/wan_host.log; cat build/wan_rep.log; \
+	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/wan_host.log); \
+	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/wan_join.log); \
+	  H3=$$(grep -o 'FNV1a64=[0-9]*' build/wan_rep.log); \
+	  test -n "$$H1" && test "$$H1" = "$$H2" && test "$$H1" = "$$H3" && \
+	  echo "WAN INPUT-DELAY + DETERMINISTIC .REP REPLAY VERIFIED: $$H1"
 
 check-flmm:
 	$(PYTHON) scripts/check_flmm.py --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0

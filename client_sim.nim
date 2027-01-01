@@ -83,9 +83,19 @@ type
   InputPacket* = object
     latestFrame*: int32
     count*: uint8
-    pad0, pad1, pad2: uint8
+    advFrame*: int8
+    pad1, pad2: uint8
     hist*: array[MaxHistory, NetInput]
 
+  SyncCheckPacket* = object
+    magic*: uint32
+    frame*: SimFrame
+    hash*: uint64
+
+const
+  SyncCheckMagic* = 0x53594E43'u32  # "SYNC" reliable channel 1 checksum
+
+type
   # --- Read-only Render Projection (output of pure `func interpolate`) ---
   RenderTank* = object
     pos*: Vec3

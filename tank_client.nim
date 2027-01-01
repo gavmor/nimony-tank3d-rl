@@ -32,6 +32,7 @@ import match_coro
 import sdl3_gpu
 import client_hud
 import gamepad
+import wan_replay
 when defined(hud):
   import cimgui
 when defined(audio):
@@ -953,6 +954,9 @@ type
     shotPath: string
     shotOnPhase: string
     recordPath: string
+    recordRepPath: string
+    playRepPath: string
+    inputDelay: int
     cdTicksOverride: int
     shotSteps: int
     maxFrames: int
@@ -973,6 +977,9 @@ type
     telem: HudTelemetry
     menuBufs: HudMenuBufs
     hudActions: HudActions
+    wan: WanSyncState
+    repFrames: seq[ReplayFrame]
+    repMode: bool
     camMode: CamMode
     orbitYawOff: float32
     overYaw: float32
@@ -990,24 +997,26 @@ type
     lastTitleMs: uint64
 
 proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
-  if arg == "--vs-ai": cfg.mode = cmVsAi; cfg.explicitMode = true; return true
-  if arg == "--spectate": cfg.mode = cmSpectate; cfg.explicitMode = true; return true
-  if arg == "--cam:overview": cfg.initCam = camOverview; return true
-  if arg == "--cam:gunner": cfg.initCam = camGunner; return true
-  if arg == "--cam:chase": cfg.initCam = camChase; return true
-  if arg == "--host":
+  result = true
+  case arg
+  of "--vs-ai": cfg.mode = cmVsAi; cfg.explicitMode = true
+  of "--spectate": cfg.mode = cmSpectate; cfg.explicitMode = true
+  of "--headless": cfg.headless = true; cfg.explicitMode = true
+  of "--cam:overview": cfg.initCam = camOverview
+  of "--cam:gunner": cfg.initCam = camGunner
+  of "--cam:chase": cfg.initCam = camChase
+  of "--host":
     cfg.mode = cmHost; cfg.explicitMode = true
     if i + 1 <= paramCount() and not paramStr(i + 1).startsWith("--"):
       i += 1; cfg.port = uint16(safeParseInt(paramStr(i), 17400))
-    return true
-  if arg == "--join":
+  of "--join":
     cfg.mode = cmJoin; cfg.explicitMode = true
     if i + 1 <= paramCount() and not paramStr(i + 1).startsWith("--"):
       i += 1; cfg.hostIp = paramStr(i)
     if i + 1 <= paramCount() and not paramStr(i + 1).startsWith("--"):
       i += 1; cfg.port = uint16(safeParseInt(paramStr(i), 17400))
-    return true
-  result = false
+  else:
+    result = false
 
 proc parseValueArg(cfg: var ClientConfig; arg: string) =
   if arg.startsWith("--weights:"): cfg.weightsPath = arg.substr(10)
@@ -1016,6 +1025,11 @@ proc parseValueArg(cfg: var ClientConfig; arg: string) =
   elif arg.startsWith("--headless-shot:"): cfg.shotPath = arg.substr(16)
   elif arg.startsWith("--shot-on-phase:"): cfg.shotOnPhase = arg.substr(16)
   elif arg.startsWith("--record-rgba:"): cfg.recordPath = arg.substr(14)
+  elif arg.startsWith("--record-rep:"): cfg.recordRepPath = arg.substr(13)
+  elif arg.startsWith("--play-rep:"):
+    cfg.playRepPath = arg.substr(11); cfg.explicitMode = true
+  elif arg.startsWith("--input-delay:"):
+    cfg.inputDelay = safeParseInt(arg.substr(14), 0)
   elif arg.startsWith("--cd-ticks:"): cfg.cdTicksOverride = safeParseInt(arg.substr(11), 0)
   elif arg.startsWith("--steps:"): cfg.shotSteps = safeParseInt(arg.substr(8), 240)
   elif arg.startsWith("--max-frames:"): cfg.maxFrames = safeParseInt(arg.substr(13), 0)
@@ -1025,6 +1039,7 @@ proc parseCliArgs(): ClientConfig =
     mode: cmVsAi, explicitMode: false, hostIp: "127.0.0.1", port: 17400'u16,
     roomCode: DefaultRoomCode, weightsPath: "assets/ppo_weights_h48.bin",
     shaderDir: "build/shaders", shotPath: "", shotOnPhase: "", recordPath: "",
+    recordRepPath: "", playRepPath: "", inputDelay: 0,
     cdTicksOverride: 0, shotSteps: 240, maxFrames: 0, initCam: camChase
   )
   var i = 1
@@ -1033,7 +1048,8 @@ proc parseCliArgs(): ClientConfig =
     if not parseNetOrCamArg(result, arg, i):
       parseValueArg(result, arg)
     i += 1
-  result.headless = result.shotPath.len > 0 or result.recordPath.len > 0 or result.maxFrames > 0
+  if result.shotPath.len > 0 or result.recordPath.len > 0 or result.maxFrames > 0:
+    result.headless = true
   if result.headless: result.explicitMode = true
   result.localSlot = if result.mode == cmJoin: 1 else: 0
 
@@ -1075,6 +1091,13 @@ proc startNetLobby(cfg: ClientConfig; sched: ptr TickScheduler; session: ptr Net
   stepScheduler(sched[])
   result = true
 
+proc seedInputDelaySlots(app: var ClientApp) =
+  let d = int(app.wan.inputDelay)
+  for k in 0 ..< d:
+    app.localInps[k] = default(NetInput)
+    app.remoteInps[k] = default(NetInput)
+    app.remoteKnown[k] = 1'u8
+
 proc initClientApp(cfg: ClientConfig): ClientApp =
   let prevWorld = cast[ptr ClientWorld](alloc0(sizeof(ClientWorld)))
   let world = cast[ptr ClientWorld](alloc0(sizeof(ClientWorld)))
@@ -1095,21 +1118,27 @@ proc initClientApp(cfg: ClientConfig): ClientApp =
     telem: default(HudTelemetry),
     menuBufs: initHudMenuBufs(cfg.hostIp, $cfg.port, cfg.roomCode),
     hudActions: default(HudActions),
+    wan: initWanSync(int32(cfg.inputDelay)),
+    repFrames: @[], repMode: false,
     camMode: cfg.initCam, orbitYawOff: 0.0'f32,
     overYaw: -1.42'f32, overPitch: 0.80'f32, overDist: 52.0'f32, dragging: false,
     aimWorld: v3(44.0'f32, 2.0'f32, 11.5'f32), lastVp: mat4Ident(),
     lastRemote: default(NetInput), rollbackCount: 0, maxRollbackDepth: 0,
     running: true, pendingFire: false, pendingUnflip: false, lastTitleMs: 0'u64
   )
+  seedInputDelaySlots(result)
 
 proc resetMatchWorld(app: var ClientApp; keepSoilParams: bool) =
   let sp = app.world.soilParams
+  let delayN = app.wan.inputDelay
   initClientWorld(app.world[], 0'i32)
   if keepSoilParams:
     app.world.soilParams = sp
   copyWorld(app.prevWorld[], app.world[])
   copyWorld(app.ring[0], app.world[])
   for i in 0 ..< MaxFramesBuf: app.remoteKnown[i] = 0'u8
+  app.wan = initWanSync(delayN)
+  seedInputDelaySlots(app)
   app.visualErr = [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)]
   app.lastRemote = default(NetInput)
   app.rollbackCount = 0
@@ -1128,6 +1157,8 @@ proc updateTelemetry(app: var ClientApp; rs: RenderState; alpha: float32; localS
   app.telem.renderAlpha = alpha
   app.telem.playerPos = rs.tanks[localSlot].pos
   app.telem.rivalPos = rs.tanks[1 - localSlot].pos
+  app.telem.frameAdv = app.wan.smoothedAdv
+  app.telem.desyncDetected = app.wan.desyncDetected
 
 proc renderIfActive(gpuSess: var GpuSession; app: var ClientApp; rs: RenderState;
                     focusIdx: int; orbitYawOff: float32; session: NetSession;
@@ -1269,6 +1300,8 @@ proc unpackInputPacket(pkt: ptr ENetPacket; app: var ClientApp;
   if pData == nil or int(pkt.dataLength) != sizeof(InputPacket): return
   var ipkt = default(InputPacket)
   discard cMemcpy(addr ipkt, pData, csize_t(sizeof(InputPacket)))
+  if not settleMode:
+    recordRemoteFrame(app.wan, app.world.frame, ipkt.latestFrame)
   let cnt = min(int(ipkt.count), MaxHistory)
   let maxF = if settleMode: int(app.world.frame) else: MaxFramesBuf
   for k in 0 ..< cnt:
@@ -1291,7 +1324,8 @@ proc pumpActiveNet(session: NetSession; app: var ClientApp) =
     if ev.`type` == ENET_EVENT_TYPE_RECEIVE:
       let pkt = ev.packet
       if pkt != nil:
-        unpackInputPacket(pkt, app, earliestMispred, false)
+        if not tryHandleSyncPacket(app.wan, pkt):
+          unpackInputPacket(pkt, app, earliestMispred, false)
         enet_packet_destroy(pkt)
     elif ev.`type` == ENET_EVENT_TYPE_DISCONNECT:
       echo "ENet peer disconnected."
@@ -1358,15 +1392,16 @@ proc sampleLocalInput(cfg: ClientConfig; app: var ClientApp; curSlot, f: int;
     return packInput(aL[0], aL[1], Radians(float32(f) * 0.02'f32), (f == 60 and curSlot == 0), false, false)
   sampleKeyboardInput(app, curSlot, padPtr)
 
-proc sendAndPredictRemote(session: NetSession; app: var ClientApp; f: int;
+proc sendAndPredictRemote(session: NetSession; app: var ClientApp; f, sendFrame: int;
                           pol: PpoPolicy; fallbackBot: ScriptedBotPolicy): NetInput =
   if session.phase == npActive:
     var pktData = default(InputPacket)
-    pktData.latestFrame = int32(f)
+    pktData.latestFrame = int32(sendFrame)
+    pktData.advFrame = currentAdvByte(app.wan, int32(f))
     var cnt = 0
     for k in 0 ..< MaxHistory:
-      if f - k < 0: break
-      pktData.hist[k] = app.localInps[f - k]
+      if sendFrame - k < 0: break
+      pktData.hist[k] = app.localInps[sendFrame - k]
       cnt += 1
     pktData.count = uint8(cnt)
     let ep = enet_packet_create(addr pktData, uint(sizeof(InputPacket)), 0'u32)
@@ -1376,7 +1411,10 @@ proc sendAndPredictRemote(session: NetSession; app: var ClientApp; f: int;
     app.remoteInps[f] = app.lastRemote
     return app.lastRemote
   let a1 = chooseAiAction(pol, fallbackBot, buildObsForTank(app.world[], 1))
-  packInput(a1[0], a1[1], aimYawTowardNextGate(app.world[], 1), false, false, false)
+  let rInp = packInput(a1[0], a1[1], aimYawTowardNextGate(app.world[], 1), false, false, false)
+  app.remoteInps[f] = rInp
+  app.remoteKnown[f] = 1'u8
+  result = rInp
 
 proc maybeCaptureLobbyShot(cfg: var ClientConfig; app: var ClientApp;
                            session: NetSession; gpuSess: var GpuSession) =
@@ -1394,7 +1432,7 @@ proc maybeCaptureLobbyShot(cfg: var ClientConfig; app: var ClientApp;
 
 proc maybeFinishRace(cfg: ClientConfig; app: var ClientApp;
                      session: var NetSession; curSlot: int) =
-  if app.world.winner < 0'i8 or cfg.maxFrames > 0: return
+  if app.world.winner < 0'i8 or cfg.maxFrames > 0 or app.repMode: return
   let w = uint8(app.world.winner)
   let ff = app.world.finishFrame
   case session.phase
@@ -1450,6 +1488,14 @@ proc applyHudActions(cfg: var ClientConfig; app: var ClientApp;
       resetMatchWorld(app, keepSoilParams = false)
   app.hudActions = default(HudActions)
 
+proc stepReplayTick(app: var ClientApp) =
+  let f = int(app.world.frame)
+  if f >= app.repFrames.len:
+    app.running = false
+    return
+  let rf = app.repFrames[f]
+  advanceBackend(app.world[], app.prevWorld[], rf.i0, rf.i1, app.audioQ)
+
 proc stepSimTick(cfg: var ClientConfig; app: var ClientApp; sched: var TickScheduler;
                  session: var NetSession; gpuSess: var GpuSession;
                  pol: PpoPolicy; fallbackBot: ScriptedBotPolicy; padPtr: nil pointer) =
@@ -1464,19 +1510,25 @@ proc stepSimTick(cfg: var ClientConfig; app: var ClientApp; sched: var TickSched
     echo "ERROR: ", session.reason
     app.running = false
   of npOffline, npActive:
+    if app.repMode:
+      stepReplayTick(app); return
     pumpActiveNet(session, app)
     let f = int(app.world.frame)
     if (cfg.maxFrames > 0 and f >= cfg.maxFrames) or f >= MaxFramesBuf:
       app.running = false
       return
     let curSlot = if session.phase == npActive: int(session.localPlayer) else: cfg.localSlot
+    let targetF = min(f + int(app.wan.inputDelay), MaxFramesBuf - 1)
     let lInp = sampleLocalInput(cfg, app, curSlot, f, pol, fallbackBot, padPtr)
-    app.localInps[f] = lInp
+    app.localInps[targetF] = lInp
+    let activeLocal = app.localInps[f]
     copyWorld(app.ring[f and RingMask], app.world[])
-    let rInp = sendAndPredictRemote(session, app, f, pol, fallbackBot)
-    let i0 = if curSlot == 0: lInp else: rInp
-    let i1 = if curSlot == 1: lInp else: rInp
+    let rInp = sendAndPredictRemote(session, app, f, targetF, pol, fallbackBot)
+    let i0 = if curSlot == 0: activeLocal else: rInp
+    let i1 = if curSlot == 1: activeLocal else: rInp
     advanceBackend(app.world[], app.prevWorld[], i0, i1, app.audioQ)
+    advanceConfirmedFrame(app.wan, app.remoteKnown, app.world.frame)
+    maybeSendSyncCheck(app.wan, session, app.world.frame, app.ring)
     maybeFinishRace(cfg, app, session, curSlot)
 
 proc renderInteractiveFrame(cfg: ClientConfig; app: var ClientApp; session: NetSession;
@@ -1550,7 +1602,8 @@ proc settleFinalNetPackets(cfg: ClientConfig; app: var ClientApp; session: NetSe
       if ev.`type` == ENET_EVENT_TYPE_RECEIVE:
         let pkt = ev.packet
         if pkt != nil:
-          unpackInputPacket(pkt, app, earliestMispred, true)
+          if not tryHandleSyncPacket(app.wan, pkt):
+            unpackInputPacket(pkt, app, earliestMispred, true)
           enet_packet_destroy(pkt)
     discard rollbackAndResim(app.world[], app.ring, app.localInps, app.remoteInps,
                              int(session.localPlayer), earliestMispred, app.audioQ,
@@ -1581,12 +1634,13 @@ proc runInteractiveLoop(cfg: var ClientConfig; app: var ClientApp; sched: var Ti
     var ticksToRun = 0
     if cfg.headless:
       ticksToRun = 1
-      SDL_Delay(2'u32)
+      if not app.repMode: SDL_Delay(2'u32)
     else:
       let nowMs = SDL_GetTicks()
       let dtMs = min(float64(nowMs - lastTickMs), 100.0)
       renderDtSec = float32(dtMs * 0.001); accumMs += dtMs; lastTickMs = nowMs
-      while accumMs >= 33.3333: ticksToRun += 1; accumMs -= 33.3333
+      let tickMs = if session.phase == npActive: effectiveTickMs(app.wan) else: 33.3333
+      while accumMs >= tickMs: ticksToRun += 1; accumMs -= tickMs
     for _ in 0 ..< ticksToRun:
       stepSimTick(cfg, app, sched, session, gpuSess, pol, fallbackBot, padPtr)
       if not app.running: break
@@ -1611,10 +1665,11 @@ proc printDoneSummary(app: ClientApp; audioPtr: nil pointer) =
       audioStr = " | audio(cannons=" & $ac & ",impacts=" & $ai & ")"
   else:
     discard audioPtr
+  let desyncStr = if app.wan.desyncDetected: " | DESYNC@" & $app.wan.desyncFrame else: ""
   echo "DONE | frame=", app.world.frame, " | gates=", app.world.gateIdx[0], "/", app.world.gateIdx[1],
        " | carved=", app.world.carvedTotal, " | maxRut=", app.world.maxRut,
        " | rollbacks=", app.rollbackCount, " (maxDepth=", app.maxRollbackDepth, ")",
-       audioStr, " | FNV1a64=", stateHash(app.world[])
+       audioStr, desyncStr, " | FNV1a64=", stateHash(app.world[])
 
 proc logLoadedPolicy(cfg: ClientConfig; pol: PpoPolicy) =
   if pol.loaded:
@@ -1629,6 +1684,46 @@ proc initNetSession(cfg: ClientConfig): NetSession =
   if cfg.shotOnPhase == "menu":
     return NetSession(phase: npMenu)
   NetSession(phase: npOffline)
+
+proc initReplayPlayback(cfg: ClientConfig; app: var ClientApp): bool =
+  if cfg.playRepPath.len == 0: return true
+  var hdr = default(ReplayHeader)
+  if not loadReplayFile(cfg.playRepPath, hdr, app.repFrames):
+    return false
+  initClientWorld(app.world[], hdr.seed)
+  app.world.soilParams = hdr.soilParams
+  copyWorld(app.prevWorld[], app.world[])
+  app.repMode = true
+  echo "Loaded deterministic replay: ", cfg.playRepPath, " (", app.repFrames.len, " frames)"
+  result = true
+
+proc maybeSaveReplay(cfg: ClientConfig; app: ClientApp) =
+  if cfg.recordRepPath.len == 0 or app.world.frame <= 0'i32: return
+  let n = int(app.world.frame)
+  if cfg.localSlot == 0:
+    discard saveReplayFile(cfg.recordRepPath, 0'i32, app.world.soilParams, app.localInps, app.remoteInps, n)
+  else:
+    discard saveReplayFile(cfg.recordRepPath, 0'i32, app.world.soilParams, app.remoteInps, app.localInps, n)
+
+proc dispatchClientMode(cfg: var ClientConfig; app: var ClientApp;
+                        sched: var TickScheduler; session: var NetSession;
+                        gpuSess: var GpuSession; pol: PpoPolicy;
+                        fallbackBot: ScriptedBotPolicy;
+                        vidFile: var File; vidOpen: bool;
+                        audioPtr, padPtr: nil pointer) =
+  if not initReplayPlayback(cfg, app): return
+  let offlineCapture = (cfg.shotPath.len > 0 or vidOpen) and
+                       cfg.mode != cmHost and cfg.mode != cmJoin and
+                       cfg.shotOnPhase.len == 0 and not app.repMode
+  if offlineCapture:
+    runHeadlessOfflineCapture(cfg, app, gpuSess, session, pol, fallbackBot, vidFile, vidOpen, audioPtr)
+  else:
+    runInteractiveLoop(cfg, app, sched, session, gpuSess, pol, fallbackBot, vidFile, vidOpen, audioPtr, padPtr)
+    settleFinalNetPackets(cfg, app, session, gpuSess, audioPtr)
+    maybeSaveReplay(cfg, app)
+    if vidOpen: vidFile.close()
+    printDoneSummary(app, audioPtr)
+    shutdownSession(session)
 
 proc main() =
   var cfg = parseCliArgs()
@@ -1668,14 +1763,7 @@ proc main() =
   let padPtr: nil pointer = if not cfg.headless: addr pad else: nil
 
   var app = initClientApp(cfg)
-  if (cfg.shotPath.len > 0 or vidOpen) and cfg.mode != cmHost and cfg.mode != cmJoin and cfg.shotOnPhase.len == 0:
-    runHeadlessOfflineCapture(cfg, app, gpuSess, session, pol, fallbackBot, vidFile, vidOpen, audioPtr)
-  else:
-    runInteractiveLoop(cfg, app, sched, session, gpuSess, pol, fallbackBot, vidFile, vidOpen, audioPtr, padPtr)
-    settleFinalNetPackets(cfg, app, session, gpuSess, audioPtr)
-    if vidOpen: vidFile.close()
-    printDoneSummary(app, audioPtr)
-    shutdownSession(session)
+  dispatchClientMode(cfg, app, sched, session, gpuSess, pol, fallbackBot, vidFile, vidOpen, audioPtr, padPtr)
 
   closeGamepad(pad)
   when defined(hud):

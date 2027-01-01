@@ -24,6 +24,8 @@ type
     rivalPos*: Vec3
     audioCannons*: uint32
     audioImpacts*: uint32
+    frameAdv*: float32
+    desyncDetected*: bool
 
   MenuIntent* = enum
     miNone

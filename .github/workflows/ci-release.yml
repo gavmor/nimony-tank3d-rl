@@ -118,11 +118,12 @@ jobs:
             --cam:overview --headless-shot:build/ci_overview.ppm --steps:180
           test -s build/ci_overview.ppm
 
-      - name: Verify live 2-peer ENet .passive lobby, room-token auth, rollback & audio dedup
+      - name: Verify live 2-peer ENet .passive lobby, room-token auth, WAN rollback, .rep replays & audio dedup
         run: |
           make client-net-test
           make client-net-test-full
           make client-net-auth-test
+          make client-wan-test
 
       - name: Verify .passive lobby timeout transition (npTimedOut)
         run: |
