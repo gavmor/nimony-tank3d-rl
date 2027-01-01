@@ -49,6 +49,15 @@ type
     softness*: array[GridCells, float32]
     rutDepth*: array[GridCells, float32]
 
+  SoilParams* = object
+    sinkageRate*: float32
+    bermRatio*: float32
+    thixotropy*: float32
+    mudDragScale*: float32
+    bellyDragScale*: float32
+    craterRadius*: float32
+    craterDepth*: float32
+
   Tank3D* = object
     pos*: Vec3
     vel*: Vec3
@@ -59,6 +68,22 @@ type
     bellyDrag*: float32
     avgRutUnder*: float32
     flipped*: bool
+
+const
+  DefaultSoilParams* = SoilParams(
+    sinkageRate: 0.024'f32,
+    bermRatio: 0.18'f32,
+    thixotropy: 0.22'f32,
+    mudDragScale: 1.0'f32,
+    bellyDragScale: 1.0'f32,
+    craterRadius: 3.2'f32,
+    craterDepth: 0.75'f32
+  )
+
+func defaultSoilParams*(): SoilParams {.inline.} =
+  DefaultSoilParams
+
+type
 
   EnvSlot* = object
     grid*: SoilGrid
@@ -289,7 +314,8 @@ proc sampleSoilObs*(g: SoilGrid; wx, wz: float32;
 proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
                         loadN, slipSpeed, soft: float32;
                         sideDirX, sideDirZ: float32;
-                        carvedTotal: var float32; maxRut: var float32) =
+                        carvedTotal: var float32; maxRut: var float32;
+                        sp: SoilParams = DefaultSoilParams) =
   let ix = int(wx / CellSize + 0.5'f32)
   let iz = int(wz / CellSize + 0.5'f32)
   if ix < 2 or ix >= GridW - 2 or iz < 2 or iz >= GridD - 2:
@@ -304,7 +330,7 @@ proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
   let pressureTerm = clampF(loadN / 11000.0'f32, 0.0'f32, 2.0'f32)
   let slipTerm = 0.40'f32 + clampF(slipSpeed * 0.22'f32, 0.0'f32, 2.2'f32)
   let churnBoost = 1.0'f32 + min(g.rutDepth[idx] * 0.85'f32, 0.95'f32)
-  var delta = soft * soft * pressureTerm * slipTerm * churnBoost * 0.024'f32
+  var delta = soft * soft * pressureTerm * slipTerm * churnBoost * sp.sinkageRate
   if delta < 0.0005'f32:
     return
   if curDepth + delta > maxDepth:
@@ -318,7 +344,7 @@ proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
 
   let sx = if sideDirX > 0.35'f32: 1 elif sideDirX < -0.35'f32: -1 else: 0
   let sz = if sideDirZ > 0.35'f32: 1 elif sideDirZ < -0.35'f32: -1 else: 0
-  let berm = delta * 0.18'f32
+  let berm = delta * sp.bermRatio
   if sx != 0 or sz != 0:
     g.height[cellIdx(ix + sx, iz + sz)] += berm
     g.height[cellIdx(ix - sx, iz - sz)] += berm
@@ -327,11 +353,12 @@ proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
     g.height[cellIdx(ix, iz - 1)] += berm
 
   if g.softness[idx] > 0.45'f32:
-    g.softness[idx] = min(0.98'f32, g.softness[idx] + delta * 0.22'f32)
+    g.softness[idx] = min(0.98'f32, g.softness[idx] + delta * sp.thixotropy)
 
 proc stepTank3D*(g: var SoilGrid; t: var Tank3D;
                  leftCmd, rightCmd: float32;
-                 carvedTotal: var float32; maxRut: var float32) =
+                 carvedTotal: var float32; maxRut: var float32;
+                 sp: SoilParams = DefaultSoilParams) =
   const
     Mass = 4200.0'f32
     InvMass = 1.0'f32 / Mass
@@ -391,13 +418,13 @@ proc stepTank3D*(g: var SoilGrid; t: var Tank3D;
       let fDrive = clampF(slip * 2300.0'f32 * (1.0'f32 - 0.45'f32 * soft - 0.35'f32 * rutFactor), -maxTract, maxTract)
       let fLat = clampF(-vSide * 2500.0'f32, -fNorm * muLat, fNorm * muLat)
 
-      let mudDrag = -vLong * (soft * soft * 950.0'f32 + rutFactor * rutFactor * 1850.0'f32)
+      let mudDrag = -vLong * (soft * soft * 950.0'f32 + rutFactor * rutFactor * 1850.0'f32) * sp.mudDragScale
 
       let wf = gN * fNorm + tFwd * (fDrive + mudDrag) + tLat * fLat
       force = force + wf
       torque = torque + cross(rWorld, wf)
 
-      carveMultiPassRut(g, wPos.x, wPos.z, fNorm, abs(slip), soft, right.x, right.z, carvedTotal, maxRut)
+      carveMultiPassRut(g, wPos.x, wPos.z, fNorm, abs(slip), soft, right.x, right.z, carvedTotal, maxRut, sp)
       rutAccum += rut
 
   t.avgRutUnder = rutAccum / 6.0'f32
@@ -411,7 +438,7 @@ proc stepTank3D*(g: var SoilGrid; t: var Tank3D;
     let bellyLift = bellyPen * 16000.0'f32 - dot(t.vel, hullN) * 3500.0'f32
     if bellyLift > 0.0'f32:
       force = force + hullN * bellyLift
-    let dragK = (2600.0'f32 + 4800.0'f32 * hullSoft) * clampF(bellyPen * 2.5'f32, 0.0'f32, 1.6'f32)
+    let dragK = (2600.0'f32 + 4800.0'f32 * hullSoft) * clampF(bellyPen * 2.5'f32, 0.0'f32, 1.6'f32) * sp.bellyDragScale
     force = force - t.vel * dragK
     torque = torque - t.angVel * (dragK * 0.45'f32)
   else:

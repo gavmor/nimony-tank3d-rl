@@ -102,7 +102,19 @@ discard badStep()
 EOF
 expect_compile_error "nif_sim_purity" "deterministicSim violation: forbidden call 'newSeq'" "$TMP_DIR/t6_nif_plugin.nim"
 
-# 7. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
+# 7. Move-only GamepadHandle (=copy deleted)
+cat << 'EOF' > "$TMP_DIR/t7_gamepad_copy.nim"
+import gamepad
+proc main() =
+  var g1 = openFirstGamepad()
+  var g2 = g1
+  closeGamepad(g1)
+  closeGamepad(g2)
+main()
+EOF
+expect_compile_error "move_only_gamepad" "'=dup' is not available for type <GamepadHandle>" "$TMP_DIR/t7_gamepad_copy.nim"
+
+# 8. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
 python3 "$REPO_ROOT/scripts/check_flmm.py" --repo "$REPO_ROOT" --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
 
-echo "ALL 6 COMPILE-TIME INVARIANT PROOFS + 5/5 FLMM GATE PASSED!"
+echo "ALL 7 COMPILE-TIME INVARIANT PROOFS + 5/5 FLMM GATE PASSED!"

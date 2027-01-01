@@ -69,6 +69,9 @@ type
     carvedTotal*: float32
     maxRut*: float32
     hits*: int32
+    soilParams*: SoilParams
+    finishFrame*: array[2, int32]
+    winner*: int8
 
   NetInput* = object
     lCmdQ*: int16
@@ -103,6 +106,8 @@ type
     frame*: int32
     carvedTotal*: float32
     maxRut*: float32
+    finishFrame*: array[2, int32]
+    winner*: int8
 
   # --- Headless Fixed-Capacity Tagged-Union AudioQueue (zero heap alloc) ---
   AudioKind* = enum
@@ -195,6 +200,8 @@ func interpolate*(a, b: ClientWorld; alpha: float32; visualErr: array[2, Vec3]):
   result.frame = b.frame
   result.carvedTotal = b.carvedTotal
   result.maxRut = b.maxRut
+  result.finishFrame = b.finishFrame
+  result.winner = b.winner
 
 proc pushAudio*(q: var AudioQueue; ev: AudioEvent) {.inline.} =
   if q.len < MaxAudioEvents:
@@ -203,6 +210,8 @@ proc pushAudio*(q: var AudioQueue; ev: AudioEvent) {.inline.} =
 
 proc initClientWorld*(w: var ClientWorld; domainRand: int32) =
   zeroObj(w)
+  w.soilParams = defaultSoilParams()
+  w.winner = -1'i8
   var rng = 0x517CC1B727220A95'u64
   initCircuit(w.grid, rng, domainRand)
 
@@ -225,9 +234,11 @@ proc buildObsForTank*(w: ClientWorld; idx: int): array[ObsDim, float32] =
 proc blastCrater*(w: var ClientWorld; wx, wz: float32) =
   let cx = int(wx + 0.5'f32)
   let cz = int(wz + 0.5'f32)
-  const R = 3.2'f32
-  for dz in -4 .. 4:
-    for dx in -4 .. 4:
+  let r = clampF(w.soilParams.craterRadius, 1.0'f32, 6.0'f32)
+  let depthScale = clampF(w.soilParams.craterDepth, 0.1'f32, 2.0'f32)
+  let span = int(r * 1.3'f32) + 1
+  for dz in -span .. span:
+    for dx in -span .. span:
       let ix = cx + dx
       let iz = cz + dz
       if ix < 2 or ix >= GridW - 2 or iz < 2 or iz >= GridD - 2:
@@ -236,19 +247,19 @@ proc blastCrater*(w: var ClientWorld; wx, wz: float32) =
       let ddz = float32(iz) - wz
       let dist = float32(sqrt(float64(ddx*ddx + ddz*ddz)))
       let cell = cellIdx(ix, iz)
-      if dist < R * 0.72'f32:
-        let k = 1.0'f32 - dist / (R * 0.72'f32)
+      if dist < r * 0.72'f32:
+        let k = 1.0'f32 - dist / (r * 0.72'f32)
         let maxD = 0.55'f32 + w.grid.softness[cell] * 1.15'f32
         let curD = w.grid.baseHeight[cell] - w.grid.height[cell]
-        let cut = min(max(0.0'f32, maxD - curD), k * k * 0.75'f32)
+        let cut = min(max(0.0'f32, maxD - curD), k * k * depthScale)
         w.grid.height[cell] -= cut
         w.grid.rutDepth[cell] += cut
         w.grid.softness[cell] = min(0.98'f32, w.grid.softness[cell] + k * 0.25'f32)
         w.carvedTotal += cut
         if w.grid.rutDepth[cell] > w.maxRut:
           w.maxRut = w.grid.rutDepth[cell]
-      elif dist < R * 1.25'f32:
-        let t = (dist - R * 0.72'f32) / (R * 0.53'f32)
+      elif dist < r * 1.25'f32:
+        let t = (dist - r * 0.72'f32) / (r * 0.53'f32)
         w.grid.height[cell] += float32(sin(float64(t) * PI)) * 0.24'f32
 
 proc packInput*(lCmd, rCmd: float32; aimYaw: Radians; fire, unflip, boost: bool): NetInput =
@@ -288,6 +299,17 @@ proc fireTankShell(w: var ClientWorld; i: int; curFrame: SimFrame; audioQ: var A
       pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: uint8(i), kind: evCannonFire, muzzlePos: muzzle))
       break
 
+proc checkTankGate(w: var ClientWorld; i: int) {.inline.} =
+  if int(w.gateIdx[i]) >= TotalGates: return
+  let cp = int(w.gateIdx[i]) mod NumCps
+  let gx = Checkpoints[cp][0] - w.tanks[i].pos.x
+  let gz = Checkpoints[cp][1] - w.tanks[i].pos.z
+  if gx*gx + gz*gz < GateRadius * GateRadius:
+    w.gateIdx[i] += 1'i32
+    if int(w.gateIdx[i]) >= TotalGates and w.finishFrame[i] == 0'i32:
+      w.finishFrame[i] = w.frame + 1'i32
+      if w.winner < 0'i8: w.winner = int8(i)
+
 proc stepSingleTank(w: var ClientWorld; i: int; inp: NetInput; curFrame: SimFrame; audioQ: var AudioQueue) =
   let lCmd = float32(inp.lCmdQ) * 0.001'f32
   let rCmd = float32(inp.rCmdQ) * 0.001'f32
@@ -301,19 +323,14 @@ proc stepSingleTank(w: var ClientWorld; i: int; inp: NetInput; curFrame: SimFram
     w.tanks[i].q = Quat(x: 0.0'f32, y: float32(sin(float64(hy) * 0.5)), z: 0.0'f32, w: float32(cos(float64(hy) * 0.5)))
     w.tanks[i].angVel = v3(0.0'f32, 0.0'f32, 0.0'f32)
     w.tanks[i].flipped = false
-  stepTank3D(w.grid, w.tanks[i], lCmd, rCmd, w.carvedTotal, w.maxRut)
+  stepTank3D(w.grid, w.tanks[i], lCmd, rCmd, w.carvedTotal, w.maxRut, w.soilParams)
   let dYaw = toF32(angleDiff(aimYaw, Radians(w.turretYaw[i])))
   w.turretYaw[i] += clampF(dYaw, -3.2'f32 * Dt, 3.2'f32 * Dt)
   w.recoil[i] = max(0.0'f32, w.recoil[i] - Dt * 3.2'f32)
   if w.fireCd[i] > 0: w.fireCd[i] -= 1'i32
   if (inp.flags and 1'u8) != 0'u8 and w.fireCd[i] == 0:
     fireTankShell(w, i, curFrame, audioQ)
-  if int(w.gateIdx[i]) < TotalGates:
-    let cp = int(w.gateIdx[i]) mod NumCps
-    let gx = Checkpoints[cp][0] - w.tanks[i].pos.x
-    let gz = Checkpoints[cp][1] - w.tanks[i].pos.z
-    if gx*gx + gz*gz < GateRadius * GateRadius:
-      w.gateIdx[i] += 1'i32
+  checkTankGate(w, i)
 
 proc resolveTankBumperCollision(w: var ClientWorld) =
   let dx = w.tanks[1].pos.x - w.tanks[0].pos.x

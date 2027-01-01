@@ -30,6 +30,8 @@ import ppo_policy
 import enet
 import match_coro
 import sdl3_gpu
+import client_hud
+import gamepad
 when defined(hud):
   import cimgui
 when defined(audio):
@@ -61,25 +63,6 @@ type
 
   CamMode = enum
     camChase, camGunner, camOverview
-
-  # Reflected automatically by cimgui.inspect via `fieldPairs` when `-d:hud` is enabled
-  HudTuning = object
-    chaseDist: float32
-    orbitPitch: float32
-    smoothingRate: float32
-    mouseSteer: bool
-
-  HudTelemetry = object
-    frame: int32
-    rollbacks: int
-    maxRollbackDepth: int
-    carvedTotal: float32
-    maxRut: float32
-    renderAlpha: float32
-    audioCannons: uint32
-    audioImpacts: uint32
-    playerPos: Vec3
-    rivalPos: Vec3
 
   # Every active GPU handle is strictly non-nil; optional window/readback handles use `nil ptr`.
   GpuMesh = object
@@ -553,7 +536,11 @@ proc createTerrainBuffers(dev: ptr SDL_GPUDevice): TerrainBuffers =
 proc initGpuDeviceAndWindow(headless: bool; w, h: uint32): GpuDeviceInit =
   result = default(GpuDeviceInit)
   result.colorFmt = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
-  if not SDL_Init(SDL_INIT_VIDEO):
+  let sdlOk = if not headless:
+    SDL_Init(SDL_INIT_VIDEO or SDL_INIT_GAMEPAD) or SDL_Init(SDL_INIT_VIDEO)
+  else:
+    SDL_Init(SDL_INIT_VIDEO)
+  if not sdlOk:
     echo "ERROR: SDL_Init failed: ", SDL_GetError()
     return
   if not headless:
@@ -699,79 +686,6 @@ proc computeCameraPose(rs: RenderState; grid: SoilGrid; focusIdx: int;
     outEye = v3(ex, ey, ez)
     outCtr = v3(focusTk.pos.x + float32(cos(float64(hy))) * 3.5'f32, focusTk.pos.y + 1.1'f32, focusTk.pos.z - float32(sin(float64(hy))) * 3.5'f32)
 
-proc lobbyStatusText(s: NetSession): string =
-  case s.phase
-  of npOffline: "Offline (Local)"
-  of npWaitingForPeer: "Waiting for peer (" & $(s.waitRemainingMs div 1000'i32) & "s)"
-  of npConnecting: "Connecting to host (" & $(s.connRemainingMs div 1000'i32) & "s)"
-  of npCountdown: "MATCH COUNTDOWN: " & $s.cdSecondsLeft
-  of npActive: "ENet Rollback ACTIVE (P" & $(int(s.localPlayer) + 1) & ")"
-  of npTimedOut: "Timed out: " & s.reason
-
-when defined(hud):
-  proc drawLobbyModalContent(session: NetSession) =
-    case session.phase
-    of npWaitingForPeer:
-      let sec = session.waitRemainingMs div 1000'i32
-      let tenth = (session.waitRemainingMs mod 1000'i32) div 100'i32
-      var h1 = "HOSTING MATCH - WAITING FOR PEER..."
-      var h2 = "Timeout remaining: " & $sec & "." & $tenth & " s"
-      var h3 = "Protocol: ENet UDP | 30 Hz Deterministic Memcpy Rollback"
-      var h4 = "Render thread: LIVE (non-blocking .passive coroutine)"
-      var h5 = "Slot P1: Olive (Host)  |  Slot P2: Cobalt (Waiting...)"
-      igTextUnformatted(toCString(h1)); igSeparator()
-      igTextUnformatted(toCString(h2)); igTextUnformatted(toCString(h3))
-      igTextUnformatted(toCString(h4)); igSeparator()
-      igTextUnformatted(toCString(h5))
-    of npConnecting:
-      let sec = session.connRemainingMs div 1000'i32
-      let tenth = (session.connRemainingMs mod 1000'i32) div 100'i32
-      var h1 = "JOINING HOST - ENET HANDSHAKE..."
-      var h2 = "Timeout remaining: " & $sec & "." & $tenth & " s"
-      var h3 = "Render thread: LIVE (non-blocking .passive coroutine)"
-      igTextUnformatted(toCString(h1)); igSeparator()
-      igTextUnformatted(toCString(h2)); igTextUnformatted(toCString(h3))
-    of npCountdown:
-      var h1 = "PEER CONNECTED! MATCH STARTING IN " & $session.cdSecondsLeft & "..."
-      var h2 = "ENet UDP Keepalive: ACTIVE (non-blocking 0 ms poll)"
-      var h3 = "State Snapshot: 49.3 KB flat ClientWorld (1.2 us memcpy)"
-      var h4 = "Slot P1: Olive (Host)  vs  Slot P2: Cobalt (Join)"
-      var h5 = "Simulation paused until GO - 3D arena live underneath"
-      igTextUnformatted(toCString(h1)); igSeparator()
-      igTextUnformatted(toCString(h2)); igTextUnformatted(toCString(h3)); igSeparator()
-      igTextUnformatted(toCString(h4)); igTextUnformatted(toCString(h5))
-    of npTimedOut:
-      var h1 = "LOBBY TIMED OUT"
-      var h2 = "Reason: " & session.reason
-      igTextUnformatted(toCString(h1)); igSeparator()
-      igTextUnformatted(toCString(h2))
-    of npOffline, npActive:
-      discard
-
-  proc prepareHudFrame(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer; tw, th: uint32;
-                       tuning: var HudTuning; telem: var HudTelemetry; session: NetSession) =
-    igNewFrame(r.headless, cint(tw), cint(th))
-    igSetNextWindowPos(14.0'f32, 14.0'f32)
-    igSetNextWindowSize(365.0'f32, 480.0'f32)
-    uiWindow("Tank3D Live Inspector (fieldPairs)"):
-      var phaseLine = "Net: " & lobbyStatusText(session)
-      igTextUnformatted(toCString(phaseLine))
-      igSeparator()
-      inspect("Tuning", tuning)
-      igSeparator()
-      inspect("Telemetry", telem)
-    case session.phase
-    of npOffline, npActive:
-      discard
-    of npWaitingForPeer, npConnecting, npCountdown, npTimedOut:
-      let mw = 480.0'f32
-      let mh = 210.0'f32
-      igSetNextWindowPos((float32(tw) - mw) * 0.5'f32, (float32(th) - mh) * 0.5'f32)
-      igSetNextWindowSize(mw, mh)
-      uiWindow("ENet Rollback Match Lobby (.passive)"):
-        drawLobbyModalContent(session)
-    igPrepareDrawData(cmd)
-
 type
   RenderTarget = object
     ok: bool
@@ -886,7 +800,9 @@ proc submitAndReadback(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
 
 proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: int;
                  camMode: CamMode; orbitYawOff: float32; tuning: var HudTuning;
-                 telem: var HudTelemetry; session: NetSession;
+                 telem: var HudTelemetry; soilParams: var SoilParams;
+                 menuBufs: var HudMenuBufs; session: NetSession;
+                 hudActions: var HudActions;
                  overYaw, overPitch, overDist: float32;
                  aimWorld: Vec3; showReticle: bool;
                  outVp: var Mat4; outShotPath: string;
@@ -904,10 +820,8 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: 
 
   ensureDepthTex(r, tw, th)
   uploadSoilTexture(r, cmd, grid)
-  when defined(hud):
-    prepareHudFrame(r, cmd, tw, th, tuning, telem, session)
-  else:
-    discard telem; discard session
+  prepareClientHud(r.headless, cmd, tw, th, rs, focusIdx, tuning, telem,
+                   soilParams, menuBufs, session, hudActions)
 
   var eye, ctr = default(Vec3)
   computeCameraPose(rs, grid, focusIdx, camMode, orbitYawOff, tuning, overYaw, overPitch, overDist, eye, ctr)
@@ -1030,6 +944,7 @@ proc chooseAiAction(pol: PpoPolicy; bot: ScriptedBotPolicy; obs: array[ObsDim, f
 type
   ClientConfig = object
     mode: ClientMode
+    explicitMode: bool
     hostIp: string
     port: uint16
     roomCode: string
@@ -1056,6 +971,8 @@ type
     visualErr: array[2, Vec3]
     tuning: HudTuning
     telem: HudTelemetry
+    menuBufs: HudMenuBufs
+    hudActions: HudActions
     camMode: CamMode
     orbitYawOff: float32
     overYaw: float32
@@ -1073,18 +990,18 @@ type
     lastTitleMs: uint64
 
 proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
-  if arg == "--vs-ai": cfg.mode = cmVsAi; return true
-  if arg == "--spectate": cfg.mode = cmSpectate; return true
+  if arg == "--vs-ai": cfg.mode = cmVsAi; cfg.explicitMode = true; return true
+  if arg == "--spectate": cfg.mode = cmSpectate; cfg.explicitMode = true; return true
   if arg == "--cam:overview": cfg.initCam = camOverview; return true
   if arg == "--cam:gunner": cfg.initCam = camGunner; return true
   if arg == "--cam:chase": cfg.initCam = camChase; return true
   if arg == "--host":
-    cfg.mode = cmHost
+    cfg.mode = cmHost; cfg.explicitMode = true
     if i + 1 <= paramCount() and not paramStr(i + 1).startsWith("--"):
       i += 1; cfg.port = uint16(safeParseInt(paramStr(i), 17400))
     return true
   if arg == "--join":
-    cfg.mode = cmJoin
+    cfg.mode = cmJoin; cfg.explicitMode = true
     if i + 1 <= paramCount() and not paramStr(i + 1).startsWith("--"):
       i += 1; cfg.hostIp = paramStr(i)
     if i + 1 <= paramCount() and not paramStr(i + 1).startsWith("--"):
@@ -1105,10 +1022,10 @@ proc parseValueArg(cfg: var ClientConfig; arg: string) =
 
 proc parseCliArgs(): ClientConfig =
   result = ClientConfig(
-    mode: cmVsAi, hostIp: "127.0.0.1", port: 17400'u16, roomCode: DefaultRoomCode,
-    weightsPath: "assets/ppo_weights_h48.bin", shaderDir: "build/shaders",
-    shotPath: "", shotOnPhase: "", recordPath: "", cdTicksOverride: 0,
-    shotSteps: 240, maxFrames: 0, initCam: camChase
+    mode: cmVsAi, explicitMode: false, hostIp: "127.0.0.1", port: 17400'u16,
+    roomCode: DefaultRoomCode, weightsPath: "assets/ppo_weights_h48.bin",
+    shaderDir: "build/shaders", shotPath: "", shotOnPhase: "", recordPath: "",
+    cdTicksOverride: 0, shotSteps: 240, maxFrames: 0, initCam: camChase
   )
   var i = 1
   while i <= paramCount():
@@ -1117,15 +1034,19 @@ proc parseCliArgs(): ClientConfig =
       parseValueArg(result, arg)
     i += 1
   result.headless = result.shotPath.len > 0 or result.recordPath.len > 0 or result.maxFrames > 0
+  if result.headless: result.explicitMode = true
   result.localSlot = if result.mode == cmJoin: 1 else: 0
+
+func cdTicksFor(cfg: ClientConfig): int32 =
+  if cfg.cdTicksOverride > 0: int32(cfg.cdTicksOverride)
+  elif cfg.recordPath.len > 0: 20'i32
+  elif cfg.headless: 3'i32
+  else: 30'i32
 
 proc startNetLobby(cfg: ClientConfig; sched: ptr TickScheduler; session: ptr NetSession): bool =
   if cfg.mode != cmHost and cfg.mode != cmJoin:
     return true
-  let cdTicksPerSec = if cfg.cdTicksOverride > 0: int32(cfg.cdTicksOverride)
-                      elif cfg.recordPath.len > 0: 20'i32
-                      elif cfg.headless: 3'i32
-                      else: 30'i32
+  let cdTicksPerSec = cdTicksFor(cfg)
   let roomToken = computeRoomToken(cfg.roomCode)
   if enet_initialize() != 0:
     echo "ERROR: enet_initialize failed"
@@ -1154,7 +1075,7 @@ proc startNetLobby(cfg: ClientConfig; sched: ptr TickScheduler; session: ptr Net
   stepScheduler(sched[])
   result = true
 
-proc initClientApp(initCam: CamMode): ClientApp =
+proc initClientApp(cfg: ClientConfig): ClientApp =
   let prevWorld = cast[ptr ClientWorld](alloc0(sizeof(ClientWorld)))
   let world = cast[ptr ClientWorld](alloc0(sizeof(ClientWorld)))
   let ring = cast[ptr UncheckedArray[ClientWorld]](alloc0(sizeof(ClientWorld) * RingSize))
@@ -1169,13 +1090,30 @@ proc initClientApp(initCam: CamMode): ClientApp =
     localInps: localInps, remoteInps: remoteInps, remoteKnown: remoteKnown,
     audioQ: default(AudioQueue),
     visualErr: [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)],
-    tuning: HudTuning(chaseDist: 13.5'f32, orbitPitch: 0.36'f32, smoothingRate: 14.0'f32, mouseSteer: false),
-    telem: default(HudTelemetry), camMode: initCam, orbitYawOff: 0.0'f32,
+    tuning: HudTuning(chaseDist: 13.5'f32, orbitPitch: 0.36'f32, smoothingRate: 14.0'f32,
+                      mouseSteer: false, twinStick: false),
+    telem: default(HudTelemetry),
+    menuBufs: initHudMenuBufs(cfg.hostIp, $cfg.port, cfg.roomCode),
+    hudActions: default(HudActions),
+    camMode: cfg.initCam, orbitYawOff: 0.0'f32,
     overYaw: -1.42'f32, overPitch: 0.80'f32, overDist: 52.0'f32, dragging: false,
     aimWorld: v3(44.0'f32, 2.0'f32, 11.5'f32), lastVp: mat4Ident(),
     lastRemote: default(NetInput), rollbackCount: 0, maxRollbackDepth: 0,
     running: true, pendingFire: false, pendingUnflip: false, lastTitleMs: 0'u64
   )
+
+proc resetMatchWorld(app: var ClientApp; keepSoilParams: bool) =
+  let sp = app.world.soilParams
+  initClientWorld(app.world[], 0'i32)
+  if keepSoilParams:
+    app.world.soilParams = sp
+  copyWorld(app.prevWorld[], app.world[])
+  copyWorld(app.ring[0], app.world[])
+  for i in 0 ..< MaxFramesBuf: app.remoteKnown[i] = 0'u8
+  app.visualErr = [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)]
+  app.lastRemote = default(NetInput)
+  app.rollbackCount = 0
+  app.maxRollbackDepth = 0
 
 proc freeClientApp(app: ClientApp) =
   dealloc(app.remoteKnown); dealloc(app.remoteInps); dealloc(app.localInps)
@@ -1198,7 +1136,8 @@ proc renderIfActive(gpuSess: var GpuSession; app: var ClientApp; rs: RenderState
   of GpuDisabled(): discard
   of GpuActive(r):
     renderScene(r, rs, app.world.grid, focusIdx, app.camMode, orbitYawOff, app.tuning,
-                app.telem, session, app.overYaw, app.overPitch, app.overDist,
+                app.telem, app.world.soilParams, app.menuBufs, session, app.hudActions,
+                app.overYaw, app.overPitch, app.overDist,
                 app.aimWorld, showReticle, app.lastVp, shotPath, vidFile)
 
 proc aimYawTowardNextGate(w: ClientWorld; slot: int): Radians =
@@ -1268,9 +1207,7 @@ proc handleKeyDown(ke: ptr SDL_KeyboardEvent; app: var ClientApp; cfg: ClientCon
   elif ke.scancode == SDL_SCANCODE_M: app.tuning.mouseSteer = not app.tuning.mouseSteer
   elif ke.scancode == SDL_SCANCODE_F: app.pendingUnflip = true
   elif ke.scancode == SDL_SCANCODE_R and (cfg.mode == cmVsAi or cfg.mode == cmSpectate):
-    initClientWorld(app.world[], 0'i32)
-    copyWorld(app.prevWorld[], app.world[])
-    app.visualErr = [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)]
+    resetMatchWorld(app, keepSoilParams = true)
 
 proc handleMouseMotion(mm: ptr SDL_MouseMotionEvent; app: var ClientApp; gpuSess: GpuSession) =
   if app.dragging:
@@ -1309,10 +1246,12 @@ proc handleMouseButtonOrWheel(ev: ptr SDL_Event; app: var ClientApp) =
     else:
       app.tuning.chaseDist = clampF(app.tuning.chaseDist - mw.y * 1.0'f32, 7.5'f32, 28.0'f32)
 
-proc pollSdlEvents(app: var ClientApp; cfg: ClientConfig; gpuSess: GpuSession) =
+proc pollSdlEvents(app: var ClientApp; cfg: ClientConfig; gpuSess: GpuSession; padPtr: nil pointer) =
   var ev = default(SDL_Event)
   while SDL_PollEvent(addr ev):
     when defined(hud): igProcessSdlEvent(addr ev)
+    if padPtr != nil:
+      onGamepadEvent(cast[ptr GamepadHandle](padPtr)[], addr ev)
     if ev.`type` == SDL_EVENT_QUIT:
       app.running = false
     elif ev.`type` == SDL_EVENT_KEY_DOWN:
@@ -1364,20 +1303,39 @@ proc pumpActiveNet(session: NetSession; app: var ClientApp) =
       captureRollbackVisualError(oldVis, app.world[], app.visualErr)
       copyWorld(app.prevWorld[], app.world[])
 
-proc sampleKeyboardInput(app: var ClientApp; curSlot: int): NetInput =
+proc mergeGamepadInput(app: var ClientApp; padPtr: nil pointer; curSlot: int;
+                       lc, rc: var float32; fire, unflip, boost: var bool) =
+  if padPtr == nil: return
+  let gs = sampleGamepad(cast[ptr GamepadHandle](padPtr)[], app.aimWorld,
+                         app.world.tanks[curSlot].pos, app.tuning.twinStick)
+  if gs.cycleCam:
+    app.camMode = if app.camMode == camChase: camGunner elif app.camMode == camGunner: camOverview else: camChase
+    app.orbitYawOff = 0.0'f32
+  if gs.active:
+    if abs(gs.leftCmd) > 0.01'f32 or abs(gs.rightCmd) > 0.01'f32:
+      lc = gs.leftCmd; rc = gs.rightCmd
+    if gs.fire: fire = true
+    if gs.unflip: unflip = true
+    if gs.boost: boost = true
+
+proc sampleKeyboardInput(app: var ClientApp; curSlot: int; padPtr: nil pointer): NetInput =
   let ks = SDL_GetKeyboardState(nil)
   var thr = (if ks[SDL_SCANCODE_W] or ks[SDL_SCANCODE_UP]: 1.0'f32 else: 0.0'f32) -
             (if ks[SDL_SCANCODE_S] or ks[SDL_SCANCODE_DOWN]: 1.0'f32 else: 0.0'f32)
   var str = (if ks[SDL_SCANCODE_D] or ks[SDL_SCANCODE_RIGHT]: 1.0'f32 else: 0.0'f32) -
             (if ks[SDL_SCANCODE_A] or ks[SDL_SCANCODE_LEFT]: 1.0'f32 else: 0.0'f32)
+  var lc, rc = 0.0'f32
+  var fire = app.pendingFire
+  var unflip = app.pendingUnflip
+  var boost = ks[SDL_SCANCODE_LSHIFT] or ks[SDL_SCANCODE_RSHIFT]
+  mergeGamepadInput(app, padPtr, curSlot, lc, rc, fire, unflip, boost)
   let aimYaw = Radians(float32(arctan2(float64(-(app.aimWorld.z - app.world.tanks[curSlot].pos.z)),
                                        float64(app.aimWorld.x - app.world.tanks[curSlot].pos.x))))
   if app.tuning.mouseSteer and str == 0.0'f32 and thr > 0.0'f32:
     let fwd = rotVec(app.world.tanks[curSlot].q, v3(1.0'f32, 0.0'f32, 0.0'f32))
     let hy = Radians(float32(arctan2(float64(-fwd.z), float64(fwd.x))))
     str = clampF(-toF32(angleDiff(aimYaw, hy)) * 1.4'f32, -1.0'f32, 1.0'f32)
-  var lc, rc = 0.0'f32
-  if not ks[SDL_SCANCODE_SPACE]:
+  if not ks[SDL_SCANCODE_SPACE] and (thr != 0.0'f32 or str != 0.0'f32):
     if thr == 0.0'f32: lc = str * 0.88'f32; rc = -str * 0.88'f32
     elif thr > 0.0'f32:
       lc = clampF(thr + str * 0.95'f32, -1.0'f32, 1.0'f32)
@@ -1385,20 +1343,20 @@ proc sampleKeyboardInput(app: var ClientApp; curSlot: int): NetInput =
     else:
       lc = clampF(thr - str * 0.95'f32, -1.0'f32, 1.0'f32)
       rc = clampF(thr + str * 0.95'f32, -1.0'f32, 1.0'f32)
-  let boost = ks[SDL_SCANCODE_LSHIFT] or ks[SDL_SCANCODE_RSHIFT]
-  result = packInput(lc, rc, aimYaw, app.pendingFire, app.pendingUnflip, boost)
+  result = packInput(lc, rc, aimYaw, fire, unflip, boost)
   app.pendingFire = false
   app.pendingUnflip = false
 
 proc sampleLocalInput(cfg: ClientConfig; app: var ClientApp; curSlot, f: int;
-                      pol: PpoPolicy; fallbackBot: ScriptedBotPolicy): NetInput =
+                      pol: PpoPolicy; fallbackBot: ScriptedBotPolicy;
+                      padPtr: nil pointer): NetInput =
   if cfg.mode == cmSpectate:
     let a0 = chooseAiAction(pol, fallbackBot, buildObsForTank(app.world[], 0))
     return packInput(a0[0], a0[1], Radians(0.0'f32), false, false, false)
   if cfg.headless:
     let aL = chooseAiAction(pol, fallbackBot, buildObsForTank(app.world[], curSlot))
     return packInput(aL[0], aL[1], Radians(float32(f) * 0.02'f32), (f == 60 and curSlot == 0), false, false)
-  sampleKeyboardInput(app, curSlot)
+  sampleKeyboardInput(app, curSlot, padPtr)
 
 proc sendAndPredictRemote(session: NetSession; app: var ClientApp; f: int;
                           pol: PpoPolicy; fallbackBot: ScriptedBotPolicy): NetInput =
@@ -1424,7 +1382,8 @@ proc maybeCaptureLobbyShot(cfg: var ClientConfig; app: var ClientApp;
                            session: NetSession; gpuSess: var GpuSession) =
   let matchWaiting = cfg.shotOnPhase == "waiting" and session.phase == npWaitingForPeer
   let matchCountdown = cfg.shotOnPhase == "countdown" and session.phase == npCountdown
-  if cfg.shotPath.len == 0 or not (matchWaiting or matchCountdown): return
+  let matchMenu = cfg.shotOnPhase == "menu" and session.phase == npMenu
+  if cfg.shotPath.len == 0 or not (matchWaiting or matchCountdown or matchMenu): return
   let rs = interpolate(app.prevWorld[], app.world[], 0.0'f32, app.visualErr)
   updateTelemetry(app, rs, 0.0'f32, cfg.localSlot)
   renderIfActive(gpuSess, app, rs, cfg.localSlot, -0.35'f32, session, false, "")
@@ -1433,13 +1392,74 @@ proc maybeCaptureLobbyShot(cfg: var ClientConfig; app: var ClientApp;
   cfg.shotPath = ""
   if cfg.maxFrames == 0: app.running = false
 
+proc maybeFinishRace(cfg: ClientConfig; app: var ClientApp;
+                     session: var NetSession; curSlot: int) =
+  if app.world.winner < 0'i8 or cfg.maxFrames > 0: return
+  let w = uint8(app.world.winner)
+  let ff = app.world.finishFrame
+  case session.phase
+  of npActive:
+    let h = session.host; let p = session.peer; let lp = session.localPlayer
+    session = NetSession(
+      phase: npFinished, finWinner: w, finFrames: ff, finOnline: true,
+      finLocalPlayer: lp, finHost: h, finPeer: p, finRematchReady: [false, false]
+    )
+  of npOffline:
+    session = NetSession(
+      phase: npFinished, finWinner: w, finFrames: ff, finOnline: false,
+      finLocalPlayer: uint8(curSlot), finHost: nil, finPeer: nil,
+      finRematchReady: [false, false]
+    )
+  of npMenu, npWaitingForPeer, npConnecting, npCountdown, npFinished, npTimedOut:
+    discard
+
+proc applyMenuIntent(cfg: var ClientConfig; app: var ClientApp;
+                     sched: ptr TickScheduler; session: ptr NetSession) =
+  case app.hudActions.menuIntent
+  of miNone: discard
+  of miVsAi:
+    cfg.mode = cmVsAi; cfg.localSlot = 0
+    session[] = NetSession(phase: npOffline)
+    resetMatchWorld(app, keepSoilParams = true)
+  of miSpectate:
+    cfg.mode = cmSpectate; cfg.localSlot = 0
+    session[] = NetSession(phase: npOffline)
+    resetMatchWorld(app, keepSoilParams = true)
+  of miHost, miJoin:
+    cfg.hostIp = bufToStr(app.menuBufs.hostIpBuf)
+    cfg.port = uint16(safeParseInt(bufToStr(app.menuBufs.portBuf), 17400))
+    cfg.roomCode = bufToStr(app.menuBufs.roomBuf)
+    cfg.mode = if app.hudActions.menuIntent == miHost: cmHost else: cmJoin
+    cfg.localSlot = if cfg.mode == cmJoin: 1 else: 0
+    resetMatchWorld(app, keepSoilParams = false)
+    if not startNetLobby(cfg, sched, session):
+      session[] = NetSession(phase: npMenu)
+
+proc applyHudActions(cfg: var ClientConfig; app: var ClientApp;
+                     sched: ptr TickScheduler; session: ptr NetSession) =
+  if app.hudActions.resetSoilReq and session[].phase == npOffline:
+    resetMatchWorld(app, keepSoilParams = false)
+  if session[].phase == npMenu and app.hudActions.menuIntent != miNone:
+    applyMenuIntent(cfg, app, sched, session)
+  if session[].phase == npFinished:
+    if app.hudActions.rematchReq:
+      sendRematchSignal(session[])
+    elif app.hudActions.backToMenuReq:
+      shutdownSession(session[])
+      session[] = NetSession(phase: npMenu)
+      resetMatchWorld(app, keepSoilParams = false)
+  app.hudActions = default(HudActions)
+
 proc stepSimTick(cfg: var ClientConfig; app: var ClientApp; sched: var TickScheduler;
-                 session: NetSession; gpuSess: var GpuSession;
-                 pol: PpoPolicy; fallbackBot: ScriptedBotPolicy) =
+                 session: var NetSession; gpuSess: var GpuSession;
+                 pol: PpoPolicy; fallbackBot: ScriptedBotPolicy; padPtr: nil pointer) =
   stepScheduler(sched)
   case session.phase
-  of npWaitingForPeer, npConnecting, npCountdown:
+  of npMenu, npWaitingForPeer, npConnecting, npCountdown:
     maybeCaptureLobbyShot(cfg, app, session, gpuSess)
+  of npFinished:
+    if pollFinishedRematch(session, addr sched, addr session, cdTicksFor(cfg)):
+      resetMatchWorld(app, keepSoilParams = (session.phase == npOffline))
   of npTimedOut:
     echo "ERROR: ", session.reason
     app.running = false
@@ -1450,23 +1470,27 @@ proc stepSimTick(cfg: var ClientConfig; app: var ClientApp; sched: var TickSched
       app.running = false
       return
     let curSlot = if session.phase == npActive: int(session.localPlayer) else: cfg.localSlot
-    let lInp = sampleLocalInput(cfg, app, curSlot, f, pol, fallbackBot)
+    let lInp = sampleLocalInput(cfg, app, curSlot, f, pol, fallbackBot, padPtr)
     app.localInps[f] = lInp
     copyWorld(app.ring[f and RingMask], app.world[])
     let rInp = sendAndPredictRemote(session, app, f, pol, fallbackBot)
     let i0 = if curSlot == 0: lInp else: rInp
     let i1 = if curSlot == 1: lInp else: rInp
     advanceBackend(app.world[], app.prevWorld[], i0, i1, app.audioQ)
+    maybeFinishRace(cfg, app, session, curSlot)
 
 proc renderInteractiveFrame(cfg: ClientConfig; app: var ClientApp; session: NetSession;
                             gpuSess: var GpuSession; accumMs: float64; renderDtSec: float32;
-                            audioPtr: nil pointer) =
+                            audioPtr: nil pointer; padPtr: nil pointer) =
   case gpuSess
   of GpuDisabled(): app.audioQ.len = 0
   of GpuActive(r):
     decayVisualError(app.visualErr, app.tuning.smoothingRate, renderDtSec)
     let alpha = clampF(float32(accumMs / 33.3333), 0.0'f32, 1.0'f32)
     let rs = interpolate(app.prevWorld[], app.world[], alpha, app.visualErr)
+    if padPtr != nil:
+      drainGamepadHaptics(cast[ptr GamepadHandle](padPtr)[], app.audioQ,
+                          cfg.localSlot, app.world.tanks[cfg.localSlot].pos)
     when defined(audio):
       var camEye, camCtr = default(Vec3)
       computeCameraPose(rs, app.world.grid, cfg.localSlot, app.camMode, app.orbitYawOff,
@@ -1480,7 +1504,8 @@ proc renderInteractiveFrame(cfg: ClientConfig; app: var ClientApp; session: NetS
       discard audioPtr; app.audioQ.len = 0
     updateTelemetry(app, rs, alpha, cfg.localSlot)
     renderScene(r, rs, app.world.grid, cfg.localSlot, app.camMode, app.orbitYawOff,
-                app.tuning, app.telem, session, app.overYaw, app.overPitch, app.overDist,
+                app.tuning, app.telem, app.world.soilParams, app.menuBufs, session,
+                app.hudActions, app.overYaw, app.overPitch, app.overDist,
                 app.aimWorld, cfg.mode != cmSpectate, app.lastVp, "")
     let nowMs = SDL_GetTicks()
     if nowMs - app.lastTitleMs >= 160'u64:
@@ -1488,7 +1513,7 @@ proc renderInteractiveFrame(cfg: ClientConfig; app: var ClientApp; session: NetS
       let tk = app.world.tanks[cfg.localSlot]
       let spd = int(sqrt(float64(tk.vel.x*tk.vel.x + tk.vel.z*tk.vel.z)) * 10.0)
       let lap = min(NumLaps, int(app.world.gateIdx[cfg.localSlot]) div NumCps + 1)
-      var title = "Tank3D [" & lobbyStatusText(session) & "] | L" & $lap & " G" &
+      var title = "Tank3D [" & lobbyStatusLabel(session) & "] | L" & $lap & " G" &
                   $app.world.gateIdx[cfg.localSlot] & "/" & $TotalGates & " | " &
                   $(spd div 10) & "." & $(spd mod 10) & " m/s | rut " &
                   $(int(app.world.maxRut * 100.0)) & "cm | RB " & $app.rollbackCount & " (max " & $app.maxRollbackDepth & "f)"
@@ -1543,7 +1568,8 @@ proc settleFinalNetPackets(cfg: ClientConfig; app: var ClientApp; session: NetSe
 proc runInteractiveLoop(cfg: var ClientConfig; app: var ClientApp; sched: var TickScheduler;
                         session: var NetSession; gpuSess: var GpuSession;
                         pol: PpoPolicy; fallbackBot: ScriptedBotPolicy;
-                        vidFile: var File; vidOpen: bool; audioPtr: nil pointer) =
+                        vidFile: var File; vidOpen: bool;
+                        audioPtr: nil pointer; padPtr: nil pointer) =
   if vidOpen:
     let rs0 = interpolate(app.prevWorld[], app.world[], 0.0'f32, app.visualErr)
     renderIfActive(gpuSess, app, rs0, cfg.localSlot, -0.35'f32, session, false, "")
@@ -1551,7 +1577,7 @@ proc runInteractiveLoop(cfg: var ClientConfig; app: var ClientApp; sched: var Ti
   var accumMs = 0.0
   while app.running:
     var renderDtSec = 1.0'f32 / 60.0'f32
-    if not cfg.headless: pollSdlEvents(app, cfg, gpuSess)
+    if not cfg.headless: pollSdlEvents(app, cfg, gpuSess, padPtr)
     var ticksToRun = 0
     if cfg.headless:
       ticksToRun = 1
@@ -1562,10 +1588,11 @@ proc runInteractiveLoop(cfg: var ClientConfig; app: var ClientApp; sched: var Ti
       renderDtSec = float32(dtMs * 0.001); accumMs += dtMs; lastTickMs = nowMs
       while accumMs >= 33.3333: ticksToRun += 1; accumMs -= 33.3333
     for _ in 0 ..< ticksToRun:
-      stepSimTick(cfg, app, sched, session, gpuSess, pol, fallbackBot)
+      stepSimTick(cfg, app, sched, session, gpuSess, pol, fallbackBot, padPtr)
       if not app.running: break
     if not cfg.headless:
-      renderInteractiveFrame(cfg, app, session, gpuSess, accumMs, renderDtSec, audioPtr)
+      renderInteractiveFrame(cfg, app, session, gpuSess, accumMs, renderDtSec, audioPtr, padPtr)
+      applyHudActions(cfg, app, addr sched, addr session)
     else:
       renderHeadlessFrame(cfg, app, session, gpuSess, vidFile, vidOpen, audioPtr)
 
@@ -1595,6 +1622,14 @@ proc logLoadedPolicy(cfg: ClientConfig; pol: PpoPolicy) =
   elif cfg.mode == cmVsAi or cfg.mode == cmSpectate:
     echo "INFO: PPO weights not found at ", cfg.weightsPath, " — using ScriptedBotPolicy via Policy concept"
 
+proc initNetSession(cfg: ClientConfig): NetSession =
+  when defined(hud):
+    if not cfg.headless and not cfg.explicitMode:
+      return NetSession(phase: npMenu)
+  if cfg.shotOnPhase == "menu":
+    return NetSession(phase: npMenu)
+  NetSession(phase: npOffline)
+
 proc main() =
   var cfg = parseCliArgs()
   let pol = loadPpoPolicy(cfg.weightsPath)
@@ -1602,7 +1637,7 @@ proc main() =
   logLoadedPolicy(cfg, pol)
 
   var sched = default(TickScheduler)
-  var session = NetSession(phase: npOffline)
+  var session = initNetSession(cfg)
   if not startNetLobby(cfg, addr sched, addr session): return
 
   let wantGpu = (not cfg.headless) or (cfg.shotPath.len > 0) or (cfg.recordPath.len > 0)
@@ -1629,16 +1664,20 @@ proc main() =
     var audio = initAudioEngine(cfg.headless)
     audioPtr = addr audio
 
-  var app = initClientApp(cfg.initCam)
-  if (cfg.shotPath.len > 0 or vidOpen) and cfg.mode != cmHost and cfg.mode != cmJoin:
+  var pad = if not cfg.headless: openFirstGamepad() else: default(GamepadHandle)
+  let padPtr: nil pointer = if not cfg.headless: addr pad else: nil
+
+  var app = initClientApp(cfg)
+  if (cfg.shotPath.len > 0 or vidOpen) and cfg.mode != cmHost and cfg.mode != cmJoin and cfg.shotOnPhase.len == 0:
     runHeadlessOfflineCapture(cfg, app, gpuSess, session, pol, fallbackBot, vidFile, vidOpen, audioPtr)
   else:
-    runInteractiveLoop(cfg, app, sched, session, gpuSess, pol, fallbackBot, vidFile, vidOpen, audioPtr)
+    runInteractiveLoop(cfg, app, sched, session, gpuSess, pol, fallbackBot, vidFile, vidOpen, audioPtr, padPtr)
     settleFinalNetPackets(cfg, app, session, gpuSess, audioPtr)
     if vidOpen: vidFile.close()
     printDoneSummary(app, audioPtr)
     shutdownSession(session)
 
+  closeGamepad(pad)
   when defined(hud):
     `=destroy`(hud)
     `=wasMoved`(hud)

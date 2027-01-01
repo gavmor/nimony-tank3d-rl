@@ -121,6 +121,18 @@ void igSeparator(void) {
     ImGui::Separator();
 }
 
+void igSameLine(void) {
+    ImGui::SameLine();
+}
+
+bool igButton(const char *label) {
+    return ImGui::Button(label);
+}
+
+bool igInputText(const char *label, char *buf, size_t bufSize) {
+    return ImGui::InputText(label, buf, bufSize);
+}
+
 bool igWantCaptureMouse(void) {
     return ImGui::GetIO().WantCaptureMouse;
 }

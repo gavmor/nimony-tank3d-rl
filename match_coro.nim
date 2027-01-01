@@ -14,6 +14,7 @@ const
   NetProtoVersion* = 1'u32
   DefaultRoomCode* = "public"
   DisconnectBadRoomToken* = 0xBAD00001'u32
+  RematchMagic* = 0x52454D31'u32  # "REM1" on reliable channel 1
 
 func computeRoomToken*(passphrase: string): uint32 =
   ## Deterministic FNV-1a 32-bit handshake token mixing protocol version and room code.
@@ -28,16 +29,18 @@ func computeRoomToken*(passphrase: string): uint32 =
 
 type
   NetPhase* = enum
+    npMenu
     npOffline
     npWaitingForPeer
     npConnecting
     npCountdown
     npActive
+    npFinished
     npTimedOut
 
   NetSession* = object
     case phase*: NetPhase
-    of npOffline:
+    of npMenu, npOffline:
       discard
     of npWaitingForPeer:
       hostWait*: ptr ENetHost
@@ -54,6 +57,14 @@ type
       host*: ptr ENetHost
       peer*: ptr ENetPeer
       localPlayer*: uint8
+    of npFinished:
+      finWinner*: uint8
+      finFrames*: array[2, int32]
+      finOnline*: bool
+      finLocalPlayer*: uint8
+      finHost*: nil ptr ENetHost
+      finPeer*: nil ptr ENetPeer
+      finRematchReady*: array[2, bool]
     of npTimedOut:
       reason*: string
 
@@ -78,7 +89,7 @@ proc stepScheduler*(sched: var TickScheduler) =
     while not stopping(cur):
       cur = advance(cur)
 
-# --- 3. Linear `{.passive.}` Lobby, Timeout & 3-2-1 Countdown --------------
+# --- 3. Linear `{.passive.}` Lobby, Timeout, Countdown & Rematch -----------
 
 proc disconnectReasonText(data: uint32; fallback: string): string =
   if data == DisconnectBadRoomToken:
@@ -182,25 +193,71 @@ proc runJoinLobby*(sched: ptr TickScheduler; session: ptr NetSession;
   enet_deinitialize()
   session[] = NetSession(phase: npTimedOut, reason: "Connection to host timed out")
 
+proc sendRematchSignal*(s: var NetSession) =
+  if s.phase != npFinished: return
+  s.finRematchReady[int(s.finLocalPlayer)] = true
+  let h = s.finHost
+  let p = s.finPeer
+  if s.finOnline and h != nil and p != nil:
+    var magic = RematchMagic
+    let pkt = enet_packet_create(addr magic, uint(sizeof(uint32)), ENET_PACKET_FLAG_RELIABLE)
+    if pkt != nil:
+      discard enet_peer_send(p, 1'u8, pkt)
+      enet_host_flush(h)
+
+proc pollFinishedRematch*(s: var NetSession; sched: ptr TickScheduler;
+                          sessionPtr: ptr NetSession; cdTicksPerSec: int32): bool =
+  ## Polls reliable channel 1 during `npFinished`. Returns true when both peers (or
+  ## local offline player) are ready to reset `ClientWorld` and start a rematch.
+  if s.phase != npFinished: return false
+  if not s.finOnline:
+    if s.finRematchReady[0]:
+      s = NetSession(phase: npOffline)
+      return true
+    return false
+  let h = s.finHost
+  let p = s.finPeer
+  if h == nil or p == nil: return false
+  var ev = default(ENetEvent)
+  while enet_host_service(h, addr ev, 0'u32) > 0:
+    if ev.`type` == ENET_EVENT_TYPE_RECEIVE:
+      let pkt = ev.packet
+      if pkt != nil:
+        let pData = pkt.data
+        if pData != nil and int(pkt.dataLength) == sizeof(uint32):
+          let magic = cast[ptr uint32](pData)[]
+          if magic == RematchMagic:
+            s.finRematchReady[1 - int(s.finLocalPlayer)] = true
+        enet_packet_destroy(pkt)
+    elif ev.`type` == ENET_EVENT_TYPE_DISCONNECT:
+      enet_host_destroy(h); enet_deinitialize()
+      s = NetSession(phase: npTimedOut, reason: "Peer left after race finish")
+      return false
+  if s.finRematchReady[0] and s.finRematchReady[1]:
+    let lp = s.finLocalPlayer
+    sched[].pending = delay(runCountdown(sched, sessionPtr, h, p, lp, 3'i32, cdTicksPerSec))
+    stepScheduler(sched[])
+    return true
+  result = false
+
 proc shutdownSession*(s: var NetSession) =
   case s.phase
-  of npOffline, npTimedOut:
+  of npMenu, npOffline, npTimedOut:
     discard
   of npWaitingForPeer:
-    enet_host_destroy(s.hostWait)
-    enet_deinitialize()
+    enet_host_destroy(s.hostWait); enet_deinitialize()
   of npConnecting:
-    enet_peer_reset(s.connectingPeer)
-    enet_host_destroy(s.hostConn)
-    enet_deinitialize()
+    enet_peer_reset(s.connectingPeer); enet_host_destroy(s.hostConn); enet_deinitialize()
   of npCountdown:
-    enet_peer_disconnect(s.cdPeer, 0'u32)
-    enet_host_flush(s.cdHost)
-    enet_host_destroy(s.cdHost)
-    enet_deinitialize()
+    enet_peer_disconnect(s.cdPeer, 0'u32); enet_host_flush(s.cdHost)
+    enet_host_destroy(s.cdHost); enet_deinitialize()
   of npActive:
-    enet_peer_disconnect(s.peer, 0'u32)
-    enet_host_flush(s.host)
-    enet_host_destroy(s.host)
-    enet_deinitialize()
+    enet_peer_disconnect(s.peer, 0'u32); enet_host_flush(s.host)
+    enet_host_destroy(s.host); enet_deinitialize()
+  of npFinished:
+    let h = s.finHost
+    let p = s.finPeer
+    if s.finOnline and h != nil:
+      if p != nil: enet_peer_disconnect(p, 0'u32)
+      enet_host_flush(h); enet_host_destroy(h); enet_deinitialize()
   s = NetSession(phase: npOffline)

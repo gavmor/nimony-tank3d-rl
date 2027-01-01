@@ -346,3 +346,36 @@ proc SDL_DrawGPUPrimitives*(render_pass: ptr SDL_GPURenderPass; num_vertices, nu
 proc SDL_DrawGPUIndexedPrimitives*(render_pass: ptr SDL_GPURenderPass; num_indices, num_instances, first_index: uint32;
                                    vertex_offset: int32; first_instance: uint32) {.importc, header: SdlHdr.}
 proc SDL_EndGPURenderPass*(render_pass: ptr SDL_GPURenderPass) {.importc, header: SdlHdr.}
+
+# --- SDL3 Gamepad & Rumble Haptics (strict non-nil boundary) ---------------
+let
+  SDL_INIT_GAMEPAD* {.importc, header: SdlHdr.}: uint32
+  SDL_EVENT_GAMEPAD_ADDED* {.importc, header: SdlHdr.}: uint32
+  SDL_EVENT_GAMEPAD_REMOVED* {.importc, header: SdlHdr.}: uint32
+  SDL_GAMEPAD_AXIS_LEFTX* {.importc, header: SdlHdr.}: cint
+  SDL_GAMEPAD_AXIS_LEFTY* {.importc, header: SdlHdr.}: cint
+  SDL_GAMEPAD_AXIS_RIGHTX* {.importc, header: SdlHdr.}: cint
+  SDL_GAMEPAD_AXIS_RIGHTY* {.importc, header: SdlHdr.}: cint
+  SDL_GAMEPAD_AXIS_LEFT_TRIGGER* {.importc, header: SdlHdr.}: cint
+  SDL_GAMEPAD_AXIS_RIGHT_TRIGGER* {.importc, header: SdlHdr.}: cint
+  SDL_GAMEPAD_BUTTON_NORTH* {.importc, header: SdlHdr.}: cint
+  SDL_GAMEPAD_BUTTON_BACK* {.importc, header: SdlHdr.}: cint
+  SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER* {.importc, header: SdlHdr.}: cint
+  SDL_GAMEPAD_BUTTON_LEFT_SHOULDER* {.importc, header: SdlHdr.}: cint
+
+type
+  SDL_Gamepad* {.importc: "SDL_Gamepad", header: SdlHdr, incompleteStruct.} = object
+  SDL_GamepadDeviceEvent* {.importc: "SDL_GamepadDeviceEvent", header: SdlHdr, bycopy.} = object
+    `type`*: uint32
+    reserved*: uint32
+    timestamp*: uint64
+    which*: uint32
+
+proc SDL_free*(mem: pointer) {.importc, header: SdlHdr.}
+proc SDL_GetGamepads*(count: ptr cint): nil ptr UncheckedArray[uint32] {.importc, header: SdlHdr.}
+proc SDL_OpenGamepad*(instance_id: uint32): nil ptr SDL_Gamepad {.importc, header: SdlHdr.}
+proc SDL_CloseGamepad*(gamepad: ptr SDL_Gamepad) {.importc, header: SdlHdr.}
+proc SDL_GetGamepadID*(gamepad: ptr SDL_Gamepad): uint32 {.importc, header: SdlHdr.}
+proc SDL_GetGamepadAxis*(gamepad: ptr SDL_Gamepad; axis: cint): int16 {.importc, header: SdlHdr.}
+proc SDL_GetGamepadButton*(gamepad: ptr SDL_Gamepad; button: cint): bool {.importc, header: SdlHdr.}
+proc SDL_RumbleGamepad*(gamepad: ptr SDL_Gamepad; low_freq, high_freq: uint16; duration_ms: uint32): bool {.importc, header: SdlHdr.}

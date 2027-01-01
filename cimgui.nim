@@ -30,6 +30,9 @@ proc igCheckbox*(label: cstring; v: ptr bool): bool {.importc, cdecl.}
 proc igTreeNodeStr*(label: cstring): bool {.importc, cdecl.}
 proc igTreePop*() {.importc, cdecl.}
 proc igSeparator*() {.importc, cdecl.}
+proc igSameLine*() {.importc, cdecl.}
+proc igButton*(label: cstring): bool {.importc, cdecl.}
+proc igInputText*(label: cstring; buf: ptr char; bufSize: csize_t): bool {.importc, cdecl.}
 proc igWantCaptureMouse*(): bool {.importc, cdecl.}
 proc igWantCaptureKeyboard*(): bool {.importc, cdecl.}
 
@@ -113,3 +116,14 @@ proc inspect*[T: object](label: string; x: var T) =
     uiTree(toCString(lbl)):
       for name, val in fieldPairs(x):
         inspect(name, val)
+
+proc inspectReadOnly*(label: string; x: float32) =
+  var line = label & ": " & $x
+  igTextUnformatted(toCString(line))
+
+proc inspectReadOnly*[T: object](label: string; x: T) =
+  var lbl = label
+  uiId(toCString(lbl)):
+    uiTree(toCString(lbl)):
+      for name, val in fieldPairs(x):
+        inspectReadOnly(name, val)
