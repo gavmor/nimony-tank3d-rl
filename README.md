@@ -12,6 +12,10 @@ A [Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation, RL t
 > - **Windows `x86_64`** (`.zip` — Direct3D 12 DXIL + Vulkan SPIR-V, bundling `SDL3.dll` + static `ENet` + MinGW runtime)
 > - **`play.html`** — Zero-dependency standalone 3D WebGL browser racer (human vs Q8 PPO AI)
 
+| Competitive `Hid=256` Self-Play Duel (glTF 2.0 + PCF Shadows + HE VFX) | Full-Circuit Deformable Soil Overview & `fieldPairs` HUD |
+| :---: | :---: |
+| ![Chase view of glTF 2.0 tanks carving ruts and firing HE shells](docs/chase_duel.png) | ![Overview of 64x48m deformable soil circuit with ImGui inspector](docs/overview_hud.png) |
+
 ---
 
 ## Core Architecture
