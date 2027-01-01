@@ -3,10 +3,11 @@ PYTHON ?= python3
 # Safe on the C backend because tank3d_core.nim sets {.passC: "-ffp-contract=off".}.
 # Do NOT pass --cpuPreset:x86-64-v3 to `nimony n` (see issue #1).
 C_PRESET ?= --cpuPreset:x86-64-v3
-# Optional custom SDL3 prefix (leave empty when libsdl3-dev is installed system-wide)
+# Optional custom prefixes (leave empty when libs are installed system-wide)
 SDL3_PREFIX ?= $(shell if pkg-config --exists sdl3 2>/dev/null; then pkg-config --variable=prefix sdl3; elif [ -d "$$HOME/sdl3" ]; then echo "$$HOME/sdl3"; fi)
+DEPS_LIB ?= $(shell if [ -d "$$HOME/deps/lib" ]; then echo "$$HOME/deps/lib"; fi)
 
-.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback shaders client client-shot client-net-test play clean
+.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test play clean
 
 all: lib
 
@@ -68,17 +69,29 @@ shaders:
 	fi
 	@ls -lh build/shaders/*.spv
 
+CLIENT_ENV = CPATH="$(if $(SDL3_PREFIX),$(SDL3_PREFIX)/include:)$$CPATH" \
+             LIBRARY_PATH="$(if $(SDL3_PREFIX),$(SDL3_PREFIX)/lib:)$(if $(DEPS_LIB),$(DEPS_LIB):)$$LIBRARY_PATH" \
+             LD_RUN_PATH="$(SDL3_PREFIX)/lib"
+
 client: shaders
 	@mkdir -p build
-	@if [ -n "$(SDL3_PREFIX)" ]; then \
-	  CPATH="$(SDL3_PREFIX)/include:$$CPATH" \
-	  LIBRARY_PATH="$(SDL3_PREFIX)/lib:$$LIBRARY_PATH" \
-	  LD_RUN_PATH="$(SDL3_PREFIX)/lib" \
-	  $(NIMONY) c --opt:speed $(C_PRESET) -o:build/tank_client tank_client.nim; \
-	else \
-	  $(NIMONY) c --opt:speed $(C_PRESET) -o:build/tank_client tank_client.nim; \
-	fi
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -o:build/tank_client tank_client.nim
 	@ls -lh build/tank_client
+
+client-hud: shaders
+	@mkdir -p build
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -d:hud -o:build/tank_client_hud tank_client.nim
+	@ls -lh build/tank_client_hud
+
+client-audio: shaders
+	@mkdir -p build
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -d:audio -o:build/tank_client_audio tank_client.nim
+	@ls -lh build/tank_client_audio
+
+client-full: shaders
+	@mkdir -p build
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -d:hud -d:audio -o:build/tank_client_full tank_client.nim
+	@ls -lh build/tank_client_full
 
 client-shot: client
 	SDL_VIDEODRIVER=offscreen ./build/tank_client --cam:overview --headless-shot:build/vulkan_overview.ppm --steps:300

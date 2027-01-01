@@ -1,5 +1,5 @@
-# Headless Deterministic 2-Tank Simulation & Rollback Module
-# Deliberately NEVER imports sdl3_gpu.nim so GPU uploads inside step/re-sim are a compile error.
+# Headless Deterministic 2-Tank Simulation, Pure Render Projection & Rollback AudioQueue
+# Deliberately NEVER imports sdl3_gpu, cimgui, or miniaudio — compile-time isolation guarantee.
 
 {.feature: "lenientnils".}
 {.passC: "-ffp-contract=off".}
@@ -13,6 +13,7 @@ const
   MaxHistory* = 10
   MaxShells* = 8
   MaxFramesBuf* = 8192
+  MaxAudioEvents* = 32
 
 type
   Shell* = object
@@ -50,6 +51,48 @@ type
     pad0, pad1, pad2: uint8
     hist*: array[MaxHistory, NetInput]
 
+  # --- Read-only Render Projection (output of pure `func interpolate`) ---
+  RenderTank* = object
+    pos*: Vec3
+    q*: Quat
+    turretYaw*: float32
+    turretPitch*: float32
+    recoil*: float32
+    gateIdx*: int32
+
+  RenderShell* = object
+    pos*: Vec3
+    vel*: Vec3
+    active*: uint8
+
+  RenderState* = object
+    tanks*: array[2, RenderTank]
+    shells*: array[MaxShells, RenderShell]
+    frame*: int32
+    carvedTotal*: float32
+    maxRut*: float32
+
+  # --- Headless Fixed-Capacity Tagged-Union AudioQueue (zero heap alloc) ---
+  AudioKind* = enum
+    evCannonFire, evHeImpact, evTrackSlip
+
+  AudioEvent* = object
+    frame*: uint32
+    sourceId*: uint8
+    case kind*: AudioKind
+    of evCannonFire:
+      muzzlePos*: Vec3
+    of evHeImpact:
+      hitPos*: Vec3
+      energy*: float32
+    of evTrackSlip:
+      slip*: float32
+      speed*: float32
+
+  AudioQueue* = object
+    events*: array[MaxAudioEvents, AudioEvent]
+    len*: range[0 .. MaxAudioEvents]
+
 proc cMemcpy*(dst, src: pointer; n: csize_t): pointer {.importc: "memcpy", header: "<string.h>".}
 proc cMemset*(dst: pointer; c: cint; n: csize_t): pointer {.importc: "memset", header: "<string.h>".}
 
@@ -74,6 +117,50 @@ func angleDiff*(target, cur: float32): float32 =
   while d > piF: d -= twoPi
   while d < -piF: d += twoPi
   result = d
+
+func lerpF(a, b, t: float32): float32 {.inline.} =
+  a + (b - a) * t
+
+func lerpV3(a, b: Vec3; t: float32): Vec3 {.inline.} =
+  v3(lerpF(a.x, b.x, t), lerpF(a.y, b.y, t), lerpF(a.z, b.z, t))
+
+func nlerpQuat(a, b: Quat; t: float32): Quat {.inline.} =
+  let d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+  let s = if d < 0.0'f32: -1.0'f32 else: 1.0'f32
+  normQuat(Quat(
+    x: a.x + (b.x * s - a.x) * t,
+    y: a.y + (b.y * s - a.y) * t,
+    z: a.z + (b.z * s - a.z) * t,
+    w: a.w + (b.w * s - a.w) * t
+  ))
+
+func interpolate*(a, b: ClientWorld; alpha: float32; visualErr: array[2, Vec3]): RenderState =
+  ## Pure projection from (prevWorld, currWorld) -> read-only RenderState + rollback visual smoothing.
+  result = default(RenderState)
+  let t = clampF(alpha, 0.0'f32, 1.0'f32)
+  for i in 0 ..< 2:
+    result.tanks[i].pos = lerpV3(a.tanks[i].pos, b.tanks[i].pos, t) + visualErr[i]
+    result.tanks[i].q = nlerpQuat(a.tanks[i].q, b.tanks[i].q, t)
+    result.tanks[i].turretYaw = a.turretYaw[i] + angleDiff(b.turretYaw[i], a.turretYaw[i]) * t
+    result.tanks[i].turretPitch = lerpF(a.turretPitch[i], b.turretPitch[i], t)
+    result.tanks[i].recoil = lerpF(a.recoil[i], b.recoil[i], t)
+    result.tanks[i].gateIdx = b.gateIdx[i]
+  for s in 0 ..< MaxShells:
+    result.shells[s].active = b.shells[s].active
+    if b.shells[s].active != 0'u8:
+      if a.shells[s].active != 0'u8:
+        result.shells[s].pos = lerpV3(a.shells[s].pos, b.shells[s].pos, t)
+      else:
+        result.shells[s].pos = b.shells[s].pos
+      result.shells[s].vel = b.shells[s].vel
+  result.frame = b.frame
+  result.carvedTotal = b.carvedTotal
+  result.maxRut = b.maxRut
+
+proc pushAudio*(q: var AudioQueue; ev: AudioEvent) {.inline.} =
+  if q.len < MaxAudioEvents:
+    q.events[q.len] = ev
+    q.len += 1
 
 proc initClientWorld*(w: var ClientWorld; domainRand: int32) =
   zeroObj(w)
@@ -139,8 +226,10 @@ proc packInput*(lCmd, rCmd, aimYaw: float32; fire, unflip, boost: bool): NetInpu
 proc inputsEqual*(a, b: NetInput): bool {.inline.} =
   a.lCmdQ == b.lCmdQ and a.rCmdQ == b.rCmdQ and a.aimYawQ == b.aimYawQ and a.flags == b.flags
 
-proc stepClientWorld*(w: var ClientWorld; inp0, inp1: NetInput) =
+proc stepClientWorld*(w: var ClientWorld; inp0, inp1: NetInput;
+                      audioQ: var AudioQueue; isResim: bool) =
   let inps = [inp0, inp1]
+  let curFrame = uint32(w.frame)
   for i in 0 ..< 2:
     let lCmd = float32(inps[i].lCmdQ) * 0.001'f32
     let rCmd = float32(inps[i].rCmdQ) * 0.001'f32
@@ -179,12 +268,15 @@ proc stepClientWorld*(w: var ClientWorld; inp0, inp1: NetInput) =
             float32(-sin(float64(dy)) * cos(float64(dp)))
           )
           let pivot = w.tanks[i].pos + rotVec(w.tanks[i].q, v3(-0.15'f32, 0.72'f32, 0.0'f32))
-          w.shells[sIdx].pos = pivot + dir * 2.8'f32
+          let muzzle = pivot + dir * 2.8'f32
+          w.shells[sIdx].pos = muzzle
           w.shells[sIdx].vel = dir * 34.0'f32 + w.tanks[i].vel * 0.35'f32
           w.shells[sIdx].life = 84'i32
           w.shells[sIdx].active = 1'u8
           w.shells[sIdx].owner = uint8(i)
           w.tanks[i].vel = w.tanks[i].vel - dir * 0.45'f32
+          if not isResim:
+            pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: uint8(i), kind: evCannonFire, muzzlePos: muzzle))
           break
 
     if int(w.gateIdx[i]) < TotalGates:
@@ -193,6 +285,14 @@ proc stepClientWorld*(w: var ClientWorld; inp0, inp1: NetInput) =
       let gz = Checkpoints[cp][1] - w.tanks[i].pos.z
       if gx*gx + gz*gz < GateRadius * GateRadius:
         w.gateIdx[i] += 1'i32
+
+  # Emit continuous track slip event for local tank telemetry/rumble
+  if not isResim:
+    for i in 0 ..< 2:
+      let spd = float32(sqrt(float64(w.tanks[i].vel.x*w.tanks[i].vel.x + w.tanks[i].vel.z*w.tanks[i].vel.z)))
+      let avgSpin = 0.5'f32 * (abs(w.tanks[i].leftSpin) + abs(w.tanks[i].rightSpin))
+      let slip = clampF(abs(avgSpin - spd) / 14.5'f32, 0.0'f32, 1.0'f32)
+      pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: uint8(i), kind: evTrackSlip, slip: slip, speed: spd))
 
   # Deterministic tank-to-tank elastic bumper collision
   let dx = w.tanks[1].pos.x - w.tanks[0].pos.x
@@ -240,6 +340,8 @@ proc stepClientWorld*(w: var ClientWorld; inp0, inp1: NetInput) =
             hit = true
     if hit:
       blastCrater(w, sp.x, sp.z)
+      if not isResim:
+        pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: w.shells[sIdx].owner, kind: evHeImpact, hitPos: sp, energy: 1.0'f32))
       for ti in 0 ..< 2:
         let tx = w.tanks[ti].pos.x - sp.x
         let tz = w.tanks[ti].pos.z - sp.z
@@ -258,8 +360,8 @@ proc rollbackAndResim*(w: var ClientWorld; ring: ptr UncheckedArray[ClientWorld]
                        localInps, remoteInps: ptr UncheckedArray[NetInput];
                        localSlot: int; earliestMispred: int32;
                        rollbackCount, maxRollbackDepth: var int): bool =
-  ## Pure headless rollback + re-simulation. Physically cannot invoke GPU uploads
-  ## because sdl3_gpu.nim is never imported by this module.
+  ## Pure headless rollback + re-simulation. Suppresses duplicate audio (`isResim = true`)
+  ## and physically cannot invoke GPU uploads because sdl3_gpu is never imported.
   if earliestMispred >= w.frame:
     return false
   let depth = int(w.frame - earliestMispred)
@@ -270,10 +372,11 @@ proc rollbackAndResim*(w: var ClientWorld; ring: ptr UncheckedArray[ClientWorld]
     maxRollbackDepth = depth
   let targetFrame = w.frame
   copyWorld(w, ring[int(earliestMispred) and RingMask])
+  var dummyAudio = default(AudioQueue)
   while w.frame < targetFrame:
     let f = int(w.frame)
     copyWorld(ring[f and RingMask], w)
     let i0 = if localSlot == 0: localInps[f] else: remoteInps[f]
     let i1 = if localSlot == 1: localInps[f] else: remoteInps[f]
-    stepClientWorld(w, i0, i1)
+    stepClientWorld(w, i0, i1, dummyAudio, isResim = true)
   result = true

@@ -5,19 +5,28 @@
 #   ./tank_client --host [port]             -> Host live 2-peer ENet UDP deterministic memcpy rollback match
 #   ./tank_client --join <ip> [port]        -> Join live 2-peer ENet UDP rollback match
 #   ./tank_client --weights:<path>          -> Load custom Hid=48 or Hid=256 PPO weights
+#   ./tank_client --cam:chase|gunner|overview
 #   ./tank_client --headless-shot:<out.ppm> -> Render offscreen Vulkan frame (no X11/Wayland needed)
 #   ./tank_client --steps:<N>               -> Advance N sim ticks before --headless-shot (default 240)
 #   ./tank_client --max-frames:<N>          -> Exit cleanly after N frames and print bit-exact WorldState hash
+#
+# Compile-time optional modules (zero runtime overhead when omitted):
+#   -d:hud    -> Dear ImGui (SDL3 + SDL_gpu3) fieldPairs auto-inspector (`make client-hud`)
+#   -d:audio  -> miniaudio procedural 3D spatial audio with RAII =destroy (`make client-audio`)
 
 {.feature: "lenientnils".}
 {.passC: "-ffp-contract=off".}
 
-import std / [syncio, math, monotimes, cmdline, strutils]
+import std / [syncio, math, cmdline, strutils]
 import tank3d_core
 import client_sim
 import ppo_policy
 import enet
 import sdl3_gpu
+when defined(hud):
+  import cimgui
+when defined(audio):
+  import audio_engine
 
 const
   WinWInit = 1280
@@ -45,6 +54,25 @@ type
 
   CamMode = enum
     camChase, camGunner, camOverview
+
+  # Reflected automatically by cimgui.inspect via `fieldPairs` when `-d:hud` is enabled
+  HudTuning = object
+    chaseDist: float32
+    orbitPitch: float32
+    smoothingRate: float32
+    mouseSteer: bool
+
+  HudTelemetry = object
+    frame: int32
+    rollbacks: int
+    maxRollbackDepth: int
+    carvedTotal: float32
+    maxRut: float32
+    renderAlpha: float32
+    audioCannons: uint32
+    audioImpacts: uint32
+    playerPos: Vec3
+    rivalPos: Vec3
 
   GpuMesh = object
     vbo: ptr SDL_GPUBuffer
@@ -406,7 +434,6 @@ proc initGpuRenderer(r: var GpuRenderer; shaderDir: string; headless: bool): boo
   stInfo.size = uint32(GridCells * 4 * sizeof(float32))
   r.soilTransfer = SDL_CreateGPUTransferBuffer(r.dev, addr stInfo)
 
-  # Shaders + Pipelines
   let tVert = loadSpirvShader(r.dev, shaderDir & "/terrain.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 1'u32, 1'u32)
   let tFrag = loadSpirvShader(r.dev, shaderDir & "/terrain.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 0'u32, 1'u32)
   let mVert = loadSpirvShader(r.dev, shaderDir & "/mesh.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0'u32, 1'u32)
@@ -417,7 +444,6 @@ proc initGpuRenderer(r: var GpuRenderer; shaderDir: string; headless: bool): boo
   var colorDesc = default(SDL_GPUColorTargetDescription)
   colorDesc.format = r.colorFmt
 
-  # Terrain pipeline (vertex = vec2 gridXZ)
   var tVbDesc = SDL_GPUVertexBufferDescription(slot: 0'u32, pitch: 8'u32, input_rate: SDL_GPU_VERTEXINPUTRATE_VERTEX, instance_step_rate: 0'u32)
   var tAttr = SDL_GPUVertexAttribute(location: 0'u32, buffer_slot: 0'u32, format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offset: 0'u32)
   var tPipeInfo = default(SDL_GPUGraphicsPipelineCreateInfo)
@@ -442,7 +468,6 @@ proc initGpuRenderer(r: var GpuRenderer; shaderDir: string; headless: bool): boo
   )
   r.terrainPipe = SDL_CreateGPUGraphicsPipeline(r.dev, addr tPipeInfo)
 
-  # Mesh pipeline (vertex = vec3 pos, vec3 norm, vec3 col -> 36 B stride)
   var mVbDesc = SDL_GPUVertexBufferDescription(slot: 0'u32, pitch: 36'u32, input_rate: SDL_GPU_VERTEXINPUTRATE_VERTEX, instance_step_rate: 0'u32)
   var mAttrs: array[3, SDL_GPUVertexAttribute] = [
     SDL_GPUVertexAttribute(location: 0'u32, buffer_slot: 0'u32, format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offset: 0'u32),
@@ -466,7 +491,6 @@ proc initGpuRenderer(r: var GpuRenderer; shaderDir: string; headless: bool): boo
     echo "ERROR: SDL_CreateGPUGraphicsPipeline failed: ", SDL_GetError()
     return false
 
-  # Static 64x48 grid mesh (uploaded once; vertex shader displaces Y from uSoilTex!)
   var gVerts = newSeq[float32](GridCells * 2)
   for iz in 0 ..< GridD:
     for ix in 0 ..< GridW:
@@ -491,7 +515,6 @@ proc initGpuRenderer(r: var GpuRenderer; shaderDir: string; headless: bool): boo
   r.terrainIbo = uploadBuffer(r.dev, SDL_GPU_BUFFERUSAGE_INDEX, addr gIdx[0], uint32(gIdx.len * sizeof(uint16)))
   r.terrainIdxCount = uint32(gIdx.len)
 
-  # Procedural 3D meshes
   r.humanHull = makeHullMesh(r.dev, 0.36, 0.55, 0.23, 0.85, 0.95, 0.25)
   r.humanTurret = makeTurretMesh(r.dev, 0.46, 0.67, 0.29, 0.95, 0.78, 0.18)
   r.aiHull = makeHullMesh(r.dev, 0.16, 0.44, 0.68, 0.35, 0.85, 0.98)
@@ -504,6 +527,7 @@ proc initGpuRenderer(r: var GpuRenderer; shaderDir: string; headless: bool): boo
   result = true
 
 proc uploadSoilTexture(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer; g: SoilGrid) =
+  ## Requires the `cmd` capability token acquired only after sim/rollback settles.
   let dst = cast[ptr UncheckedArray[float32]](SDL_MapGPUTransferBuffer(r.dev, r.soilTransfer, true))
   for i in 0 ..< GridCells:
     let o = i * 4
@@ -533,26 +557,28 @@ proc drawGpuMesh(cmd: ptr SDL_GPUCommandBuffer; rp: ptr SDL_GPURenderPass;
   SDL_BindGPUVertexBuffers(rp, 0'u32, addr vbBind, 1'u32)
   SDL_DrawGPUPrimitives(rp, mesh.vertCount, 1'u32, 0'u32, 0'u32)
 
-proc drawTankPair(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer; rp: ptr SDL_GPURenderPass;
-                  w: ClientWorld; vp: Mat4) =
+proc drawRenderTanks(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer; rp: ptr SDL_GPURenderPass;
+                     rs: RenderState; vp: Mat4) =
   for i in 0 ..< 2:
     let hullM = if i == 0: r.humanHull else: r.aiHull
     let turM = if i == 0: r.humanTurret else: r.aiTurret
-    let tk = w.tanks[i]
+    let tk = rs.tanks[i]
     drawGpuMesh(cmd, rp, hullM, vp, mat4FromQuatPos(tk.q, tk.pos), 0.0'f32)
 
     let pivot = tk.pos + rotVec(tk.q, v3(-0.15'f32, 0.70'f32, 0.0'f32))
-    let turMat = mat4Mul(mat4Translate(pivot.x, pivot.y, pivot.z), mat4RotY(w.turretYaw[i]))
+    let turMat = mat4Mul(mat4Translate(pivot.x, pivot.y, pivot.z), mat4RotY(tk.turretYaw))
     drawGpuMesh(cmd, rp, turM, vp, turMat, 0.0'f32)
 
-    let barMat = mat4Mul(mat4Mul(turMat, mat4RotZ(w.turretPitch[i])), mat4Translate(-w.recoil[i] * 0.42'f32, 0.0'f32, 0.0'f32))
+    let barMat = mat4Mul(mat4Mul(turMat, mat4RotZ(tk.turretPitch)), mat4Translate(-tk.recoil * 0.42'f32, 0.0'f32, 0.0'f32))
     drawGpuMesh(cmd, rp, r.barrelMesh, vp, barMat, 0.0'f32)
 
-proc renderScene(r: var GpuRenderer; w: ClientWorld; focusIdx: int;
-                 camMode: CamMode; orbitYawOff, orbitPitch, chaseDist: float32;
+proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: int;
+                 camMode: CamMode; orbitYawOff: float32; tuning: var HudTuning;
+                 telem: var HudTelemetry;
                  overYaw, overPitch, overDist: float32;
                  aimWorld: Vec3; showReticle: bool;
                  outVp: var Mat4; outShotPath: string) =
+  ## Reads ONLY the immutable interpolated `RenderState` + `grid` — cannot mutate simulation state.
   let cmd = SDL_AcquireGPUCommandBuffer(r.dev)
   if cmd == nil: return
 
@@ -571,10 +597,22 @@ proc renderScene(r: var GpuRenderer; w: ClientWorld; focusIdx: int;
     r.w = tw; r.h = th
 
   ensureDepthTex(r, tw, th)
-  uploadSoilTexture(r, cmd, w.grid)
+  uploadSoilTexture(r, cmd, grid)
 
-  # Compute camera matrices
-  let focusTk = w.tanks[focusIdx]
+  # Prepare ImGui draw data before render pass (when `-d:hud` is enabled)
+  when defined(hud):
+    igNewFrame(r.headless, cint(tw), cint(th))
+    igSetNextWindowPos(14.0'f32, 14.0'f32)
+    igSetNextWindowSize(365.0'f32, 460.0'f32)
+    uiWindow("Tank3D Live Inspector (fieldPairs)"):
+      inspect("Tuning", tuning)
+      igSeparator()
+      inspect("Telemetry", telem)
+    igPrepareDrawData(cmd)
+  else:
+    discard telem
+
+  let focusTk = rs.tanks[focusIdx]
   var eye, ctr: Vec3
   if camMode == camOverview:
     ctr = v3(32.0'f32, 2.2'f32, 24.0'f32)
@@ -584,7 +622,7 @@ proc renderScene(r: var GpuRenderer; w: ClientWorld; focusIdx: int;
       ctr.z + float32(cos(float64(overPitch)) * sin(float64(overYaw))) * overDist
     )
   elif camMode == camGunner:
-    let ty = w.turretYaw[focusIdx]
+    let ty = focusTk.turretYaw
     let dx = float32(cos(float64(ty)))
     let dz = float32(-sin(float64(ty)))
     eye = v3(focusTk.pos.x - dx * 5.2'f32, focusTk.pos.y + 3.1'f32, focusTk.pos.z - dz * 5.2'f32)
@@ -593,12 +631,12 @@ proc renderScene(r: var GpuRenderer; w: ClientWorld; focusIdx: int;
     let fwd = rotVec(focusTk.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
     let hy = float32(arctan2(float64(-fwd.z), float64(fwd.x)))
     let cy = hy + orbitYawOff
-    let horiz = float32(cos(float64(orbitPitch))) * chaseDist
+    let horiz = float32(cos(float64(tuning.orbitPitch))) * tuning.chaseDist
     let ex = focusTk.pos.x - float32(cos(float64(cy))) * horiz
     let ez = focusTk.pos.z + float32(sin(float64(cy))) * horiz
     var gh, gs, gr = 0.0'f32
-    sampleSoilObs(w.grid, ex, ez, gh, gs, gr)
-    let ey = max(focusTk.pos.y + float32(sin(float64(orbitPitch))) * chaseDist + 1.8'f32, gh + 1.2'f32)
+    sampleSoilObs(grid, ex, ez, gh, gs, gr)
+    let ey = max(focusTk.pos.y + float32(sin(float64(tuning.orbitPitch))) * tuning.chaseDist + 1.8'f32, gh + 1.2'f32)
     eye = v3(ex, ey, ez)
     ctr = v3(focusTk.pos.x + float32(cos(float64(hy))) * 3.5'f32, focusTk.pos.y + 1.1'f32, focusTk.pos.z - float32(sin(float64(hy))) * 3.5'f32)
 
@@ -639,16 +677,16 @@ proc renderScene(r: var GpuRenderer; w: ClientWorld; focusIdx: int;
   SDL_BindGPUIndexBuffer(rp, addr tiBind, SDL_GPU_INDEXELEMENTSIZE_16BIT)
   SDL_DrawGPUIndexedPrimitives(rp, r.terrainIdxCount, 1'u32, 0'u32, 0'i32, 0'u32)
 
-  # 2. 3D Meshes (Checkpoints, Tanks, Reticle, HE Shells)
+  # 2. 3D Meshes (Checkpoints, Interpolated Tanks, Reticle, Interpolated HE Shells)
   SDL_BindGPUGraphicsPipeline(rp, r.meshPipe)
-  let targetCp = int(w.gateIdx[focusIdx]) mod NumCps
+  let targetCp = int(rs.tanks[focusIdx].gateIdx) mod NumCps
   for i in 0 ..< NumCps:
     let gx = Checkpoints[i][0]
     let gz = Checkpoints[i][1]
     let nx = Checkpoints[(i + 1) mod NumCps][0]
     let nz = Checkpoints[(i + 1) mod NumCps][1]
     var gh, gs, gr = 0.0'f32
-    sampleSoilObs(w.grid, gx, gz, gh, gs, gr)
+    sampleSoilObs(grid, gx, gz, gh, gs, gr)
     let tangYaw = float32(arctan2(float64(-(nz - gz)), float64(nx - gx)))
     let gm = mat4Mul(mat4Translate(gx, gh, gz), mat4RotY(tangYaw))
     if i == targetCp:
@@ -656,20 +694,30 @@ proc renderScene(r: var GpuRenderer; w: ClientWorld; focusIdx: int;
     else:
       drawGpuMesh(cmd, rp, r.idleGateMesh, vp, gm, 0.15'f32)
 
-  drawTankPair(r, cmd, rp, w, vp)
+  drawRenderTanks(r, cmd, rp, rs, vp)
 
   if showReticle:
-    var rh, rs, rr = 0.0'f32
-    sampleSoilObs(w.grid, aimWorld.x, aimWorld.z, rh, rs, rr)
+    var rh, rs2, rr = 0.0'f32
+    sampleSoilObs(grid, aimWorld.x, aimWorld.z, rh, rs2, rr)
     drawGpuMesh(cmd, rp, r.reticleMesh, vp, mat4Translate(aimWorld.x, rh + 0.08'f32, aimWorld.z), 0.90'f32)
 
   for sIdx in 0 ..< MaxShells:
-    if w.shells[sIdx].active != 0'u8:
-      let sp = w.shells[sIdx].pos
-      let sy = float32(arctan2(float64(-w.shells[sIdx].vel.z), float64(w.shells[sIdx].vel.x)))
+    if rs.shells[sIdx].active != 0'u8:
+      let sp = rs.shells[sIdx].pos
+      let sy = float32(arctan2(float64(-rs.shells[sIdx].vel.z), float64(rs.shells[sIdx].vel.x)))
       drawGpuMesh(cmd, rp, r.shellMesh, vp, mat4Mul(mat4Translate(sp.x, sp.y, sp.z), mat4RotY(sy)), 1.0'f32)
 
   SDL_EndGPURenderPass(rp)
+
+  # 3. Optional Dear ImGui HUD overlay pass (load existing color, no depth target)
+  when defined(hud):
+    var uiColor = default(SDL_GPUColorTargetInfo)
+    uiColor.texture = targetTex
+    uiColor.load_op = SDL_GPU_LOADOP_LOAD
+    uiColor.store_op = SDL_GPU_STOREOP_STORE
+    let uiPass = SDL_BeginGPURenderPass(cmd, addr uiColor, 1'u32, nil)
+    igRenderDrawData(cmd, uiPass)
+    SDL_EndGPURenderPass(uiPass)
 
   if r.headless and outShotPath.len > 0:
     let cp = SDL_BeginGPUCopyPass(cmd)
@@ -741,13 +789,27 @@ proc raycastSoil(g: SoilGrid; vp: Mat4; ndcX, ndcY: float32; outHit: var Vec3): 
     t += 1.0'f32
   result = false
 
-# --- Main Application (Local PPO + Live 2-Peer ENet Rollback) --------------
-
 proc safeParseInt(s: string; fallback: int): int =
   try:
     result = parseInt(s)
   except:
     result = fallback
+
+proc decayVisualError(err: var array[2, Vec3]; rate, dtSec: float32) {.inline.} =
+  let k = float32(exp(float64(-rate * dtSec)))
+  for i in 0 ..< 2:
+    err[i] = err[i] * k
+    if lenSq(err[i]) < 1e-6'f32:
+      err[i] = v3(0.0'f32, 0.0'f32, 0.0'f32)
+
+proc captureRollbackVisualError(oldPos: array[2, Vec3]; newWorld: ClientWorld;
+                                err: var array[2, Vec3]) {.inline.} =
+  for i in 0 ..< 2:
+    let delta = oldPos[i] - newWorld.tanks[i].pos
+    if lenSq(delta) < 36.0'f32:
+      err[i] = delta
+    else:
+      err[i] = v3(0.0'f32, 0.0'f32, 0.0'f32)
 
 proc main() =
   var mode = cmVsAi
@@ -835,7 +897,6 @@ proc main() =
       enet_deinitialize()
       return
 
-    # Wait for handshake (up to 10s)
     var connected = false
     for waitTick in 0 ..< 1000:
       var ev = default(ENetEvent)
@@ -852,27 +913,38 @@ proc main() =
       enet_deinitialize()
       return
 
-  # Initialize GPU Renderer (skip GPU init only if --max-frames without --headless-shot)
   var renderer = default(GpuRenderer)
   let wantGpu = (not headless) or (shotPath.len > 0)
   if wantGpu:
     if not initGpuRenderer(renderer, shaderDir, headless):
       return
 
-  # Heap-allocate world + 16-slot memcpy snapshot ring buffer + input histories
+  when defined(hud):
+    var hud = if wantGpu: initHudCtx(renderer.win, renderer.dev, renderer.colorFmt,
+                                     SDL_GPU_TEXTUREFORMAT_D32_FLOAT, renderer.w, renderer.h, headless)
+              else: default(HudCtx)
+
+  when defined(audio):
+    var audio = initAudioEngine(headless)
+
+  # Heap-allocate prevWorld + currWorld (value-copied each tick in ~1.2 us) + rollback ring
+  let prevWorld = cast[ptr ClientWorld](alloc0(sizeof(ClientWorld)))
   let world = cast[ptr ClientWorld](alloc0(sizeof(ClientWorld)))
   let ring = cast[ptr UncheckedArray[ClientWorld]](alloc0(sizeof(ClientWorld) * RingSize))
   let localInps = cast[ptr UncheckedArray[NetInput]](alloc0(sizeof(NetInput) * MaxFramesBuf))
   let remoteInps = cast[ptr UncheckedArray[NetInput]](alloc0(sizeof(NetInput) * MaxFramesBuf))
   let remoteKnown = cast[ptr UncheckedArray[uint8]](alloc0(MaxFramesBuf))
   initClientWorld(world[], 0'i32)
+  copyWorld(prevWorld[], world[])
   copyWorld(ring[0], world[])
 
+  var audioQ = default(AudioQueue)
+  var visualErr: array[2, Vec3] = [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)]
+  var tuning = HudTuning(chaseDist: 13.5'f32, orbitPitch: 0.36'f32, smoothingRate: 14.0'f32, mouseSteer: false)
+  var telem = default(HudTelemetry)
+
   var camMode = initCam
-  var mouseSteer = false
   var orbitYawOff = 0.0'f32
-  var orbitPitch = 0.36'f32
-  var chaseDist = 13.5'f32
   var overYaw = -1.42'f32
   var overPitch = 0.80'f32
   var overDist = 52.0'f32
@@ -886,6 +958,7 @@ proc main() =
   # Fast-path headless Vulkan render verification (--headless-shot without ENet)
   if shotPath.len > 0 and mode != cmHost and mode != cmJoin:
     for s in 0 ..< shotSteps:
+      copyWorld(prevWorld[], world[])
       let obs0 = buildObsForTank(world[], 0)
       let obs1 = buildObsForTank(world[], 1)
       let a0 = if pol.loaded: actGreedy(pol, obs0) else: [0.85'f32, 0.78'f32]
@@ -897,19 +970,44 @@ proc main() =
       let fire0 = (s == shotSteps - 25)
       let inp0 = packInput(a0[0], a0[1], yaw0, fire0, false, false)
       let inp1 = packInput(a1[0], a1[1], yaw1, false, false, false)
-      stepClientWorld(world[], inp0, inp1)
-    echo "Headless sim advanced ", shotSteps, " frames | gates=", world.gateIdx[0], "/", world.gateIdx[1],
-         " | carved=", world.carvedTotal, " m3 | maxRut=", world.maxRut, " m"
-    aimWorld = v3(world.tanks[1].pos.x, world.tanks[1].pos.y, world.tanks[1].pos.z)
-    renderScene(renderer, world[], 0, camMode, -0.35'f32, 0.42'f32, 15.0'f32,
+      stepClientWorld(world[], inp0, inp1, audioQ, isResim = false)
+      when defined(audio):
+        let lRight = rotVec(world.tanks[0].q, v3(0.0'f32, 0.0'f32, 1.0'f32))
+        drainAudioQueue(audio, audioQ, 0, world.tanks[0].pos, lRight)
+      else:
+        audioQ.len = 0
+
+    let rs = interpolate(prevWorld[], world[], 0.5'f32, visualErr)
+    telem.frame = rs.frame
+    telem.rollbacks = rollbackCount
+    telem.maxRollbackDepth = maxRollbackDepth
+    telem.carvedTotal = rs.carvedTotal
+    telem.maxRut = rs.maxRut
+    telem.renderAlpha = 0.5'f32
+    telem.playerPos = rs.tanks[0].pos
+    telem.rivalPos = rs.tanks[1].pos
+    when defined(audio):
+      var hasDev = false
+      getAudioStats(audio, telem.audioCannons, telem.audioImpacts, hasDev)
+      echo "Audio stats (dedup): cannons=", telem.audioCannons, " impacts=", telem.audioImpacts, " hasDevice=", hasDev
+
+    echo "Headless sim advanced ", shotSteps, " frames | gates=", rs.tanks[0].gateIdx, "/", rs.tanks[1].gateIdx,
+         " | carved=", rs.carvedTotal, " m3 | maxRut=", rs.maxRut, " m"
+    aimWorld = rs.tanks[1].pos
+    tuning.chaseDist = 15.0'f32
+    tuning.orbitPitch = 0.42'f32
+    renderScene(renderer, rs, world.grid, 0, camMode, -0.35'f32, tuning, telem,
                 overYaw, overPitch, overDist, aimWorld, true, lastVp, shotPath)
     echo "WorldState FNV-1a64 = ", hashWorldFnv1a(world[])
+    when defined(hud):
+      `=destroy`(hud)
+      `=wasMoved`(hud)
     SDL_DestroyGPUDevice(renderer.dev)
     SDL_Quit()
-    dealloc(remoteKnown); dealloc(remoteInps); dealloc(localInps); dealloc(ring); dealloc(world)
+    dealloc(remoteKnown); dealloc(remoteInps); dealloc(localInps); dealloc(ring); dealloc(world); dealloc(prevWorld)
     return
 
-  # Interactive (or --max-frames ENet rollback) 30 Hz fixed-timestep loop
+  # Interactive (or --max-frames ENet rollback) 30 Hz sim + unlocked render interpolation loop
   var running = true
   var pendingFire = false
   var pendingUnflip = false
@@ -918,28 +1016,39 @@ proc main() =
   var lastTitleMs = 0'u64
 
   while running:
+    var renderDtSec = 1.0'f32 / 60.0'f32
     if not headless:
       var ev = default(SDL_Event)
       while SDL_PollEvent(addr ev):
+        when defined(hud):
+          igProcessSdlEvent(addr ev)
         if ev.`type` == SDL_EVENT_QUIT:
           running = false
         elif ev.`type` == SDL_EVENT_KEY_DOWN:
-          let ke = cast[ptr SDL_KeyboardEvent](addr ev)
-          if not ke.repeat:
-            if ke.scancode == SDL_SCANCODE_ESCAPE: running = false
-            elif ke.scancode == SDL_SCANCODE_C:
-              camMode = if camMode == camChase: camGunner elif camMode == camGunner: camOverview else: camChase
-              orbitYawOff = 0.0'f32
-            elif ke.scancode == SDL_SCANCODE_M: mouseSteer = not mouseSteer
-            elif ke.scancode == SDL_SCANCODE_F: pendingUnflip = true
-            elif ke.scancode == SDL_SCANCODE_R and (mode == cmVsAi or mode == cmSpectate):
-              initClientWorld(world[], 0'i32)
+          var uiKb = false
+          when defined(hud): uiKb = igWantCaptureKeyboard()
+          if not uiKb:
+            let ke = cast[ptr SDL_KeyboardEvent](addr ev)
+            if not ke.repeat:
+              if ke.scancode == SDL_SCANCODE_ESCAPE: running = false
+              elif ke.scancode == SDL_SCANCODE_C:
+                camMode = if camMode == camChase: camGunner elif camMode == camGunner: camOverview else: camChase
+                orbitYawOff = 0.0'f32
+              elif ke.scancode == SDL_SCANCODE_M: tuning.mouseSteer = not tuning.mouseSteer
+              elif ke.scancode == SDL_SCANCODE_F: pendingUnflip = true
+              elif ke.scancode == SDL_SCANCODE_R and (mode == cmVsAi or mode == cmSpectate):
+                initClientWorld(world[], 0'i32)
+                copyWorld(prevWorld[], world[])
+                visualErr = [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)]
         elif ev.`type` == SDL_EVENT_MOUSE_BUTTON_DOWN:
-          let mb = cast[ptr SDL_MouseButtonEvent](addr ev)
-          if mb.button == SDL_BUTTON_RIGHT or mb.button == SDL_BUTTON_MIDDLE or camMode == camOverview:
-            dragging = true
-          elif mb.button == SDL_BUTTON_LEFT:
-            pendingFire = true
+          var uiMouse = false
+          when defined(hud): uiMouse = igWantCaptureMouse()
+          if not uiMouse:
+            let mb = cast[ptr SDL_MouseButtonEvent](addr ev)
+            if mb.button == SDL_BUTTON_RIGHT or mb.button == SDL_BUTTON_MIDDLE or camMode == camOverview:
+              dragging = true
+            elif mb.button == SDL_BUTTON_LEFT:
+              pendingFire = true
         elif ev.`type` == SDL_EVENT_MOUSE_BUTTON_UP:
           let mb = cast[ptr SDL_MouseButtonEvent](addr ev)
           if mb.button == SDL_BUTTON_RIGHT or mb.button == SDL_BUTTON_MIDDLE or camMode == camOverview:
@@ -952,19 +1061,22 @@ proc main() =
               overPitch = clampF(overPitch + mm.yrel * 0.006'f32, 0.20'f32, 1.38'f32)
             else:
               orbitYawOff -= mm.xrel * 0.007'f32
-              orbitPitch = clampF(orbitPitch + mm.yrel * 0.005'f32, 0.14'f32, 1.15'f32)
+              tuning.orbitPitch = clampF(tuning.orbitPitch + mm.yrel * 0.005'f32, 0.14'f32, 1.15'f32)
           elif renderer.w > 0 and renderer.h > 0:
             let ndcX = (mm.x / float32(renderer.w)) * 2.0'f32 - 1.0'f32
             let ndcY = 1.0'f32 - (mm.y / float32(renderer.h)) * 2.0'f32
             discard raycastSoil(world.grid, lastVp, ndcX, ndcY, aimWorld)
         elif ev.`type` == SDL_EVENT_MOUSE_WHEEL:
-          let mw = cast[ptr SDL_MouseWheelEvent](addr ev)
-          if camMode == camOverview:
-            overDist = clampF(overDist - mw.y * 2.5'f32, 24.0'f32, 92.0'f32)
-          else:
-            chaseDist = clampF(chaseDist - mw.y * 1.0'f32, 7.5'f32, 28.0'f32)
+          var uiMouse = false
+          when defined(hud): uiMouse = igWantCaptureMouse()
+          if not uiMouse:
+            let mw = cast[ptr SDL_MouseWheelEvent](addr ev)
+            if camMode == camOverview:
+              overDist = clampF(overDist - mw.y * 2.5'f32, 24.0'f32, 92.0'f32)
+            else:
+              tuning.chaseDist = clampF(tuning.chaseDist - mw.y * 1.0'f32, 7.5'f32, 28.0'f32)
 
-    # Pump ENet incoming packets & apply deterministic memcpy rollback on misprediction
+    # Pump ENet incoming packets & apply rollback + visual smoothing capture
     if enetHost != nil:
       var ev = default(ENetEvent)
       var earliestMispred = int32(1_000_000)
@@ -993,16 +1105,23 @@ proc main() =
           echo "ENet peer disconnected."
           running = false
 
-      discard rollbackAndResim(world[], ring, localInps, remoteInps, localSlot, earliestMispred, rollbackCount, maxRollbackDepth)
+      if earliestMispred < world.frame:
+        let oldVis = [world.tanks[0].pos + visualErr[0], world.tanks[1].pos + visualErr[1]]
+        if rollbackAndResim(world[], ring, localInps, remoteInps, localSlot,
+                            earliestMispred, rollbackCount, maxRollbackDepth):
+          captureRollbackVisualError(oldVis, world[], visualErr)
+          copyWorld(prevWorld[], world[])
 
-    # Determine how many 30 Hz ticks to step
+    # Advance 30 Hz fixed-timestep simulation
     var ticksToRun = 0
     if headless:
       ticksToRun = 1
       SDL_Delay(2'u32)
     else:
       let nowMs = SDL_GetTicks()
-      accumMs += min(float64(nowMs - lastTickMs), 100.0)
+      let dtMs = min(float64(nowMs - lastTickMs), 100.0)
+      renderDtSec = float32(dtMs * 0.001)
+      accumMs += dtMs
       lastTickMs = nowMs
       while accumMs >= 33.3333:
         ticksToRun += 1
@@ -1017,7 +1136,8 @@ proc main() =
         running = false
         break
 
-      # Sample local player input (or scripted deterministic driver in headless ENet CI)
+      copyWorld(prevWorld[], world[])
+
       var lInp = default(NetInput)
       if mode == cmSpectate:
         let obs0 = buildObsForTank(world[], 0)
@@ -1039,7 +1159,7 @@ proc main() =
         let boost = ks[SDL_SCANCODE_LSHIFT] or ks[SDL_SCANCODE_RSHIFT]
         let aimYaw = float32(arctan2(float64(-(aimWorld.z - world.tanks[localSlot].pos.z)),
                                      float64(aimWorld.x - world.tanks[localSlot].pos.x)))
-        if mouseSteer and str == 0.0'f32 and thr > 0.0'f32:
+        if tuning.mouseSteer and str == 0.0'f32 and thr > 0.0'f32:
           let fwd = rotVec(world.tanks[localSlot].q, v3(1.0'f32, 0.0'f32, 0.0'f32))
           let hy = float32(arctan2(float64(-fwd.z), float64(fwd.x)))
           str = clampF(-angleDiff(aimYaw, hy) * 1.4'f32, -1.0'f32, 1.0'f32)
@@ -1061,7 +1181,6 @@ proc main() =
       localInps[f] = lInp
       copyWorld(ring[f and RingMask], world[])
 
-      # Send redundant 10-frame GGPO packet over ENet
       if enetHost != nil and enetPeer != nil:
         var pktData = default(InputPacket)
         pktData.latestFrame = int32(f)
@@ -1077,7 +1196,6 @@ proc main() =
           discard enet_peer_send(enetPeer, 0'u8, ep)
         enet_host_flush(enetHost)
 
-      # Resolve remote / AI input
       var rInp = default(NetInput)
       if mode == cmVsAi or mode == cmSpectate:
         let obs1 = buildObsForTank(world[], 1)
@@ -1095,11 +1213,35 @@ proc main() =
 
       let i0 = if localSlot == 0: lInp else: rInp
       let i1 = if localSlot == 1: lInp else: rInp
-      stepClientWorld(world[], i0, i1)
+      stepClientWorld(world[], i0, i1, audioQ, isResim = false)
+
+    # Drain deduplicated audio events after sim ticks settle
+    when defined(audio):
+      let lRight = rotVec(world.tanks[localSlot].q, v3(0.0'f32, 0.0'f32, 1.0'f32))
+      drainAudioQueue(audio, audioQ, localSlot, world.tanks[localSlot].pos, lRight)
+    else:
+      audioQ.len = 0
 
     if not headless and wantGpu:
-      renderScene(renderer, world[], localSlot, camMode, orbitYawOff, orbitPitch, chaseDist,
+      decayVisualError(visualErr, tuning.smoothingRate, renderDtSec)
+      let alpha = clampF(float32(accumMs / 33.3333), 0.0'f32, 1.0'f32)
+      let rs = interpolate(prevWorld[], world[], alpha, visualErr)
+
+      telem.frame = rs.frame
+      telem.rollbacks = rollbackCount
+      telem.maxRollbackDepth = maxRollbackDepth
+      telem.carvedTotal = rs.carvedTotal
+      telem.maxRut = rs.maxRut
+      telem.renderAlpha = alpha
+      telem.playerPos = rs.tanks[localSlot].pos
+      telem.rivalPos = rs.tanks[1 - localSlot].pos
+      when defined(audio):
+        var hasDev = false
+        getAudioStats(audio, telem.audioCannons, telem.audioImpacts, hasDev)
+
+      renderScene(renderer, rs, world.grid, localSlot, camMode, orbitYawOff, tuning, telem,
                   overYaw, overPitch, overDist, aimWorld, mode != cmSpectate, lastVp, "")
+
       let nowMs = SDL_GetTicks()
       if nowMs - lastTitleMs >= 160'u64:
         lastTitleMs = nowMs
@@ -1137,16 +1279,25 @@ proc main() =
                   remoteInps[f] = rInp
                   remoteKnown[f] = 1'u8
           if pkt != nil: enet_packet_destroy(pkt)
-      discard rollbackAndResim(world[], ring, localInps, remoteInps, localSlot, earliestMispred, rollbackCount, maxRollbackDepth)
+      discard rollbackAndResim(world[], ring, localInps, remoteInps, localSlot,
+                               earliestMispred, rollbackCount, maxRollbackDepth)
 
     if shotPath.len > 0 and wantGpu:
-      renderScene(renderer, world[], localSlot, camChase, -0.35'f32, 0.42'f32, 15.0'f32,
+      let rs = interpolate(prevWorld[], world[], 1.0'f32, visualErr)
+      renderScene(renderer, rs, world.grid, localSlot, camMode, -0.35'f32, tuning, telem,
                   overYaw, overPitch, overDist, aimWorld, false, lastVp, shotPath)
+
+  var audioStr = ""
+  when defined(audio):
+    var ac, ai = 0'u32
+    var hasDev = false
+    getAudioStats(audio, ac, ai, hasDev)
+    audioStr = " | audio(cannons=" & $ac & ",impacts=" & $ai & ")"
 
   echo "DONE | frame=", world.frame, " | gates=", world.gateIdx[0], "/", world.gateIdx[1],
        " | carved=", world.carvedTotal, " | maxRut=", world.maxRut,
        " | rollbacks=", rollbackCount, " (maxDepth=", maxRollbackDepth, ")",
-       " | FNV1a64=", hashWorldFnv1a(world[])
+       audioStr, " | FNV1a64=", hashWorldFnv1a(world[])
 
   if enetHost != nil:
     if enetPeer != nil: enet_peer_disconnect(enetPeer, 0'u32)
@@ -1154,13 +1305,17 @@ proc main() =
     enet_host_destroy(enetHost)
     enet_deinitialize()
 
+  when defined(hud):
+    `=destroy`(hud)
+    `=wasMoved`(hud)
+
   if wantGpu:
     if not headless and renderer.win != nil:
       SDL_ReleaseWindowFromGPUDevice(renderer.dev, renderer.win)
       SDL_DestroyWindow(renderer.win)
-      SDL_Quit()
     SDL_DestroyGPUDevice(renderer.dev)
+    SDL_Quit()
 
-  dealloc(remoteKnown); dealloc(remoteInps); dealloc(localInps); dealloc(ring); dealloc(world)
+  dealloc(remoteKnown); dealloc(remoteInps); dealloc(localInps); dealloc(ring); dealloc(world); dealloc(prevWorld)
 
 main()

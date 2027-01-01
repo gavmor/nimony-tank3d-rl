@@ -16,7 +16,7 @@ A pure-[Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation 
 | **OpenBLAS PPO (`make ppo-blas`)** | `Hid=48` (6.9k params), `4×B=256` `||<` + `OPENBLAS_NUM_THREADS=1` | **69.8k–70.7k end-to-end steps/sec** (**1.94×** backprop vs scalar) | **18/18 gates** fixed; **81%** unseen domain-randomized 3-lap tracks |
 | **OpenBLAS PPO (`make ppo-blas-256`)** | `Hid=256` (144k params), `4×B=256` `||<` + `OPENBLAS_NUM_THREADS=1` | **13.1k end-to-end steps/sec** (**6.02×** backprop vs scalar) | Full-param BLAS vs scalar gradcheck diff `5.96e-8` |
 | **ENet UDP Rollback (`make rollback`)** | 2-peer loopback UDP, ~125 ms delay, 11% drops, 600 frames | **`1.20 µs`** `memcpy` snap / **`16.79 µs`** 8-frame re-sim / **`1.0 KB/s`** wire | **Bit-exact** `0x6fc6d84d83a5d0f2` (`0/49,308` byte diffs across 229 rollbacks) |
-| **Native SDL3 + Vulkan Client (`make client`)** | Wayland/X11 + `SDL_gpu` Vulkan SPIR-V + live 2-process ENet `--host`/`--join` | **186 KB** binary, 49 KB `RGBA32F` soil upload/frame | Verified offscreen Vulkan `llvmpipe` `1280×720` render + bit-exact 2-process UDP rollback |
+| **Native SDL3 + Vulkan Client (`make client`)** | Wayland/X11 + `SDL_gpu` Vulkan SPIR-V + live 2-process ENet `--host`/`--join` + pure `RenderState` interpolation & rollback smoothing | **190 KB** lean (`1.2 MB` `-d:hud`, `1.7 MB` `-d:hud -d:audio`) | Verified offscreen Vulkan `1280×720` render + live ImGui `fieldPairs` HUD + bit-exact 2-process rollback (`cannons=1, impacts=1` dedup across 333 rollbacks) |
 | **Python `ctypes` → `libtank3d_env.so`** (`make bench`) | 64 vectorized envs via `||<` | **~1.27M 3D env-steps/sec** | 110 KB `.so`, linked only against `libc.so.6` |
 | **MuJoCo 4.2.0 PoC (`examples/mujoco_backend/`)** | 64 race-free `mjModel`s (`<size memory="512K"/>`) + live `hfield_data` | **`176.6k` env-steps/sec** / **`0.180 µs`** `mj_getState` + hfield snap | Archived PoC for articulated rigid-body needs |
 
@@ -25,9 +25,11 @@ A pure-[Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation 
 | File | Description |
 | :--- | :--- |
 | `tank3d_core.nim` | Shared 6-DOF tracked tank physics, 2.5D multi-pass deformable soil grid (`{.passC: "-ffp-contract=off".}`), `sampleSoilObs`, and `EnvSlot` |
-| `client_sim.nim` | Headless deterministic 2-tank + HE crater + `memcpy` rollback module (never imports `sdl3_gpu.nim`, enforcing zero GPU uploads during re-sim) |
-| `tank_client.nim` | Native Linux SDL3 + `SDL_gpu` Vulkan client (WASD+mouse, PPO AI, live 2-peer ENet `--host`/`--join`, offscreen `--headless-shot`) |
+| `client_sim.nim` | Headless deterministic 2-tank + HE crater + `memcpy` rollback + pure `func interpolate` (`RenderState`) + stack-allocated `AudioQueue` (never imports `sdl3_gpu`, `cimgui`, or `audio_engine`) |
+| `tank_client.nim` | Native Linux SDL3 + `SDL_gpu` Vulkan client (WASD+mouse, PPO AI, rollback visual error smoothing, live 2-peer ENet `--host`/`--join`, offscreen `--headless-shot`) |
 | `sdl3_gpu.nim` | Pure-Nimony `importc` binding to SDL3 windowing, input, and `SDL_gpu` Vulkan API (0 C shim) |
+| `cimgui.nim` / `third_party/cimgui_sdl3.cpp` | Compile-time gated (`-d:hud`) Dear ImGui `SDL3 + SDL_gpu3` HUD with move-only RAII, scoped `uiWindow`/`uiTree` templates, and `fieldPairs` auto-inspector |
+| `audio_engine.nim` / `third_party/miniaudio_shim.c` | Compile-time gated (`-d:audio`) move-only RAII (`=destroy` + deleted `=copy`) `miniaudio` `ma_engine` 3D spatial audio with rollback-proof `(frame, sourceId)` deduplication |
 | `shaders/` | Vulkan GLSL 450 shaders (`terrain.{vert,frag}` GPU `RGBA32F` heightmap displacement + `mesh.{vert,frag}` lit 3D meshes) |
 | `ppo_policy.nim` | Standalone PPO actor loader + greedy inference (auto-detects `Hid=48` or `Hid=256` binaries) |
 | `assets/ppo_weights_h48.bin` | Pre-trained 28 KB `Hid=48` PPO weights (18/18 gates) for immediate out-of-the-box play |
@@ -36,15 +38,17 @@ A pure-[Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation 
 | `enet_rollback.nim` | 2-peer loopback UDP GGPO-style deterministic `memcpy` rollback verifier + micro-benchmarks |
 | `play.html` | Self-contained browser 3D WebGL human tank racer (WASD + Mouse controls + embedded Q8 PPO AI) |
 | `examples/mujoco_backend/` | MuJoCo 4.2.0 C-API proof-of-concept (`88 LOC` `importc`, live `hfield_data`, `0.180 µs` `mj_getState` snapshots) |
-| `Makefile` | Targets for native SDL3/Vulkan client, SPIR-V shaders, OpenBLAS/pure-Nimony PPO, ENet rollback, ARS, and browser play |
+| `Makefile` | Targets for native SDL3/Vulkan client (`client`, `client-hud`, `client-audio`, `client-full`), SPIR-V shaders, OpenBLAS/pure-Nimony PPO, ENet rollback, ARS, and browser play |
 
 ## Quick Start
 
-Requires [Nimony 6.0.0](https://nimony.org/download.html) on `PATH` (optional: `SDL3` + `glslc`/`glslangValidator` + `libenet-dev` for `make client`; `libopenblas-dev` for `make ppo-blas*`; or open `play.html` directly in any browser with zero dependencies).
+Requires [Nimony 6.0.0](https://nimony.org/download.html) on `PATH` (optional: `SDL3` + `glslc`/`glslangValidator` + `libenet-dev` for `make client`; `libimgui_sdl3.a` for `client-hud`; `libminiaudio_tank.a` for `client-audio`; `libopenblas-dev` for `make ppo-blas*`; or open `play.html` directly in any browser with zero dependencies).
 
 ```bash
 # 0. Native Linux SDL3 + Vulkan 3D client (Wayland/X11)
-make client                                       # compiles SPIR-V shaders + build/tank_client
+make client                                       # lean 190 KB binary (SPIR-V + SDL3 + ENet + interpolation)
+make client-hud                                   # + Dear ImGui SDL_gpu3 fieldPairs inspector (-d:hud)
+make client-full                                  # + Dear ImGui HUD + miniaudio ma_engine 3D audio (-d:hud -d:audio)
 ./build/tank_client                               # Human (WASD+Mouse) vs assets/ppo_weights_h48.bin
 ./build/tank_client --spectate                    # Watch two PPO AI tanks race on live rutting soil
 ./build/tank_client --host 17400                  # Host live 2-peer ENet UDP rollback match
