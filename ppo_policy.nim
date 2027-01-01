@@ -1,14 +1,22 @@
-# Standalone PPO Actor Policy Loader & Greedy Inference
+# Definition-Site Type-Checked `Policy` Concept, PPO Actor Loader & Scripted Bot
 # Auto-detects Hid=48 (27,860 B) or Hid=256 (574,484 B) binaries saved by train_ppo.nim.
 
 import std / [syncio, math]
 import tank3d_core
 
 type
+  # Nimony definition-site type-checked generic contract (zero vtable overhead)
+  Policy* = concept
+    proc decide(p: Self; obs: array[ObsDim, float32]): array[ActDim, float32]
+
   PpoPolicy* = object
     hid*: int
     weights*: seq[float32]
     loaded*: bool
+
+  ScriptedBotPolicy* = object
+    cruiseThrottle*: float32
+    steerGain*: float32
 
 proc expectedParamCount*(hid: int): int {.inline.} =
   # Actor: W1(H*O) + B1(H) + W2(H*H) + B2(H) + W3(A*H) + B3(A) + logStd(A)
@@ -85,3 +93,20 @@ proc actGreedy*(pol: PpoPolicy; obs: array[ObsDim, float32]): array[ActDim, floa
     for j in 0 ..< h:
       acc += pol.weights[row + j] * h2[j]
     result[a] = float32(tanh(float64(acc)))
+
+proc decide*(pol: PpoPolicy; obs: array[ObsDim, float32]): array[ActDim, float32] {.inline.} =
+  actGreedy(pol, obs)
+
+proc initScriptedBot*(cruise: float32 = 0.84'f32; steerGain: float32 = 0.90'f32): ScriptedBotPolicy =
+  ScriptedBotPolicy(cruiseThrottle: cruise, steerGain: steerGain)
+
+proc decide*(bot: ScriptedBotPolicy; obs: array[ObsDim, float32]): array[ActDim, float32] =
+  # obs[2] = cos(heading error to next checkpoint), obs[3] = sin(heading error)
+  let errSin = obs[3]
+  let turn = clampF(errSin * bot.steerGain, -0.85'f32, 0.85'f32)
+  let thr = if obs[2] < 0.0'f32: 0.35'f32 else: bot.cruiseThrottle
+  result = [clampF(thr - turn, -1.0'f32, 1.0'f32), clampF(thr + turn, -1.0'f32, 1.0'f32)]
+
+proc actPolicy*[P: Policy](pol: P; obs: array[ObsDim, float32]): array[ActDim, float32] {.inline.} =
+  ## Definition-site checked generic policy dispatch (monomorphized, zero vtable).
+  decide(pol, obs)

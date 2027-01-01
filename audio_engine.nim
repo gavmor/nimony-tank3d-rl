@@ -1,15 +1,7 @@
 # Rollback-Safe 3D Spatial Audio Engine built on `miniaudio.nim`
 # Compiled and linked only when `-d:audio` is enabled (`make client-audio` / `make client-full`).
-#
-# Compile-time guarantees inherited from `miniaudio.nim`:
-#   - All procedural waveforms are baked into `.rodata` `const MonoPcm[N]` arrays
-#     at compile time (zero startup synthesis cost, zero heap allocation, mono-enforced).
-#   - `VoicePool[6]` sits flat inside `AudioEngine` with move-only RAII `SpatialVoice`
-#     (`=copy {.error.}`, `=destroy`) and `range[0 .. N - 1]` bounds-free cursor.
-#   - Field order guarantees voices uninit BEFORE `ma_engine_uninit` (reverse field destruction).
-#   - Listener basis & rolloff (`AudioMinDist`..`AudioMaxDist`) are derived from `tank3d_core`.
-
-{.feature: "lenientnils".}
+# Strict non-nil pointers (zero `lenientnils`); uses `SimFrame` distinct frame counters
+# so render frames can never be compared against simulation audio watermarks.
 
 import tank3d_core
 import client_sim
@@ -89,19 +81,17 @@ const
   ImpactPcm* = bakeImpactPcm[ImpactFrames]()
   EnginePcm* = bakeEnginePcm[EngineFrames]()
 
-# --- Flat Move-Only AudioEngine (zero heap churn, rollback-deduplicated) ---
+# --- Flat Move-Only AudioEngine (zero heap churn, SimFrame watermark) ------
 
 type
   AudioEngine* = object
-    # Declaration order matters: Nimony destroys fields in reverse order, so
-    # `engineLoop`, `impactPool`, and `cannonPool` uninit their `ma_sound`s
-    # BEFORE `engine` calls `ma_engine_uninit`.
+    # Reverse field destruction order: voices uninit BEFORE `engine` calls ma_engine_uninit.
     engine: MaEngineHandle
     cannonPool: VoicePool[CannonVoices]
     impactPool: VoicePool[ImpactVoices]
     engineLoop: SpatialVoice
-    lastCannonFrame: array[2, uint32]
-    lastImpactFrame: array[2, uint32]
+    lastCannonFrame: array[2, SimFrame]
+    lastImpactFrame: array[2, SimFrame]
     hasFiredCannon: array[2, bool]
     hasHitImpact: array[2, bool]
 

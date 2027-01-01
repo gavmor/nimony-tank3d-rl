@@ -1,16 +1,16 @@
 # Compile-Time Strippable Dear ImGui (SDL3 + SDL_gpu3) Debug HUD
 # Linked ONLY when `-d:hud` is defined (`make client-hud` / `make client-full`).
+# Strict non-nil pointers (zero `lenientnils`): `dev`, `cmd`, `rp`, `ev` are guaranteed non-nil.
 # Features:
 #   - Move-only RAII HudCtx (`=wasMoved` + deleted `=copy` + `=destroy`)
 #   - Scoped `uiWindow` / `uiId` / `uiTree` templates making mismatched ImGui stacks impossible
 #   - Generic compile-time reflection `inspect[T: object]` via `fieldPairs`
 
-{.feature: "lenientnils".}
 {.passL: "-limgui_sdl3 -lstdc++ -lm".}
 
 import sdl3_gpu
 
-proc igInitSdl3Gpu*(win: ptr SDL_Window; dev: ptr SDL_GPUDevice; colorFmt, depthFmt, w, h: cint; headless: bool): bool {.importc, cdecl.}
+proc igInitSdl3Gpu*(win: nil ptr SDL_Window; dev: ptr SDL_GPUDevice; colorFmt, depthFmt, w, h: cint; headless: bool): bool {.importc, cdecl.}
 proc igShutdownSdl3Gpu*(headless: bool) {.importc, cdecl.}
 proc igProcessSdlEvent*(ev: ptr SDL_Event) {.importc, cdecl.}
 proc igNewFrame*(headless: bool; w, h: cint) {.importc, cdecl.}
@@ -49,7 +49,7 @@ proc `=destroy`*(x: HudCtx) =
   if x.active:
     igShutdownSdl3Gpu(x.headless)
 
-proc initHudCtx*(win: ptr SDL_Window; dev: ptr SDL_GPUDevice;
+proc initHudCtx*(win: nil ptr SDL_Window; dev: ptr SDL_GPUDevice;
                  colorFmt, depthFmt: cint; w, h: uint32; headless: bool): HudCtx =
   result = default(HudCtx)
   if igInitSdl3Gpu(win, dev, colorFmt, depthFmt, cint(w), cint(h), headless):

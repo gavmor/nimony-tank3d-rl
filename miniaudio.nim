@@ -1,37 +1,39 @@
 # Type-Safe Move-Only RAII Bindings for miniaudio's `ma_engine` 3D Spatializer
+# Strict non-nil pointers (zero `lenientnils`): C constructors return `nil ptr T`;
+# every internal call requires a guaranteed non-nil `ptr T`.
 #
-# Three runtime audio gotchas turned into compile-time invariants:
+# Compile-time invariants enforced here:
 #   1. Mono-only spatial buffers via `MonoPcm*[N: static int]`: callers never
 #      pass a `channels` argument, so stereo buffers cannot sneak into 3D voices.
 #   2. Fixed `VoicePool*[N: static int]` with move-only RAII (`=copy {.error.}`,
-#      `=wasMoved`, `=destroy`) and `cursor: range[0 .. N - 1]` (zero bounds checks,
-#      zero accidental copies of internal `ma_sound` linked-list pointers).
-#   3. Listener basis quarantined in `syncListener`, and distance rolloff derived
+#      `=wasMoved`, `=destroy`) and `cursor: range[0 .. N - 1]` (zero bounds checks).
+#   3. Listener basis quarantined in `syncListener`, and `Meters` rolloff derived
 #      directly from `tank3d_core.GridW * CellSize` with a compile-time invariant.
 
-{.feature: "lenientnils".}
 {.passL: "-lminiaudio_tank -lpthread -lm -ldl".}
 
 import std / math
 import tank3d_core
+import client_sim
 
 const
-  ArenaW* = float32(GridW) * CellSize
-  ArenaD* = float32(GridD) * CellSize
+  ArenaW* = Meters(float32(GridW) * CellSize)
+  ArenaD* = Meters(float32(GridD) * CellSize)
   AudioOutputRate* = 48000'u32
-  AudioMinDist* = 6.0'f32
+  AudioMinDist* = Meters(6.0'f32)
   AudioMaxDist* = ArenaW  # Automatically scales if 64x48m terrain grid is resized
 
-when not (AudioMinDist > 0.0'f32 and AudioMinDist < AudioMaxDist):
+when not (AudioMinDist > Meters(0.0'f32) and AudioMinDist < AudioMaxDist):
   {.error: "Invalid audio rolloff: require 0 < AudioMinDist < AudioMaxDist".}
 
 # --- Raw C-ABI declarations (third_party/miniaudio_shim.c) -----------------
+# Fallible constructors return `nil ptr T`; operations accept non-nil `ptr T`.
 
 type
   MaEngine {.importc: "MaEngine", incompleteStruct.} = object
   MaSoundVoice {.importc: "MaSoundVoice", incompleteStruct.} = object
 
-proc ma_shim_engine_create(headless: cint; sampleRate: uint32; outHasDevice: ptr cint): ptr MaEngine {.importc, cdecl.}
+proc ma_shim_engine_create(headless: cint; sampleRate: uint32; outHasDevice: ptr cint): nil ptr MaEngine {.importc, cdecl.}
 proc ma_shim_engine_destroy(e: ptr MaEngine) {.importc, cdecl.}
 proc ma_shim_listener_set_position(e: ptr MaEngine; x, y, z: cfloat) {.importc, cdecl.}
 proc ma_shim_listener_set_direction(e: ptr MaEngine; x, y, z: cfloat) {.importc, cdecl.}
@@ -45,7 +47,7 @@ proc ma_shim_voice_create_mono(
   looping: cint;
   minDist: cfloat;
   maxDist: cfloat
-): ptr MaSoundVoice {.importc, cdecl.}
+): nil ptr MaSoundVoice {.importc, cdecl.}
 proc ma_shim_voice_destroy(v: ptr MaSoundVoice) {.importc, cdecl.}
 proc ma_shim_voice_seek_to_pcm_frame(v: ptr MaSoundVoice; frame: uint64) {.importc, cdecl.}
 proc ma_shim_voice_set_position(v: ptr MaSoundVoice; x, y, z: cfloat) {.importc, cdecl.}
@@ -72,8 +74,9 @@ proc `=wasMoved`*(e: var MaEngineHandle) =
 proc `=copy`*(dst: var MaEngineHandle; src: MaEngineHandle) {.error.}
 
 proc `=destroy`*(e: MaEngineHandle) =
-  if e.raw != nil:
-    ma_shim_engine_destroy(e.raw)
+  let p = e.raw
+  if p != nil:
+    ma_shim_engine_destroy(p)
 
 proc initMaEngine*(headless: bool; sampleRate: uint32 = AudioOutputRate): MaEngineHandle =
   result = default(MaEngineHandle)
@@ -91,8 +94,9 @@ proc `=wasMoved`*(v: var SpatialVoice) =
 proc `=copy`*(dst: var SpatialVoice; src: SpatialVoice) {.error.}
 
 proc `=destroy`*(v: SpatialVoice) =
-  if v.raw != nil:
-    ma_shim_voice_destroy(v.raw)
+  let p = v.raw
+  if p != nil:
+    ma_shim_voice_destroy(p)
 
 proc initSpatialVoice*[N: static int](eng: var MaEngineHandle; pcm: MonoPcm[N];
                                       sampleRate: uint32;
@@ -101,31 +105,35 @@ proc initSpatialVoice*[N: static int](eng: var MaEngineHandle; pcm: MonoPcm[N];
   ## Creates a mono-only `ma_sound` bound directly to a static `MonoPcm[N]` buffer
   ## (zero PCM copy, zero heap synthesis). Rolloff is applied once from sim constants.
   result = default(SpatialVoice)
-  if eng.raw == nil:
+  let ep = eng.raw
+  if ep == nil:
     return
   let arrPtr = cast[ptr array[N, float32]](unsafeAddr pcm)
   result.raw = ma_shim_voice_create_mono(
-    eng.raw,
+    ep,
     addr arrPtr[][0],
     uint64(N),
     sampleRate,
     if spatialized: 1.cint else: 0.cint,
     if looping: 1.cint else: 0.cint,
-    AudioMinDist,
-    AudioMaxDist
+    toF32(AudioMinDist),
+    toF32(AudioMaxDist)
   )
 
 proc setVolume*(v: var SpatialVoice; volume: float32) {.inline.} =
-  if v.raw != nil:
-    ma_shim_voice_set_volume(v.raw, volume)
+  let p = v.raw
+  if p != nil:
+    ma_shim_voice_set_volume(p, volume)
 
 proc setPitch*(v: var SpatialVoice; pitch: float32) {.inline.} =
-  if v.raw != nil:
-    ma_shim_voice_set_pitch(v.raw, pitch)
+  let p = v.raw
+  if p != nil:
+    ma_shim_voice_set_pitch(p, pitch)
 
 proc start*(v: var SpatialVoice) {.inline.} =
-  if v.raw != nil:
-    ma_shim_voice_start(v.raw)
+  let p = v.raw
+  if p != nil:
+    ma_shim_voice_start(p)
 
 type
   VoicePool*[N: static int] = object
@@ -163,10 +171,11 @@ func safeNorm(v, fallback: Vec3): Vec3 {.inline.} =
 proc syncListener*(eng: var MaEngineHandle; camPos, camFwd, camUp: Vec3) =
   ## Single quarantined place mapping our right-handed +Y-up world camera basis
   ## to miniaudio's right-handed (-Z default forward, +Y up) listener basis.
-  if eng.raw == nil:
+  let ep = eng.raw
+  if ep == nil:
     return
   let fwd = safeNorm(camFwd, Vec3(x: 0.0'f32, y: 0.0'f32, z: -1.0'f32))
   let up = safeNorm(camUp, Vec3(x: 0.0'f32, y: 1.0'f32, z: 0.0'f32))
-  ma_shim_listener_set_position(eng.raw, camPos.x, camPos.y, camPos.z)
-  ma_shim_listener_set_direction(eng.raw, fwd.x, fwd.y, fwd.z)
-  ma_shim_listener_set_world_up(eng.raw, up.x, up.y, up.z)
+  ma_shim_listener_set_position(ep, camPos.x, camPos.y, camPos.z)
+  ma_shim_listener_set_direction(ep, fwd.x, fwd.y, fwd.z)
+  ma_shim_listener_set_world_up(ep, up.x, up.y, up.z)
