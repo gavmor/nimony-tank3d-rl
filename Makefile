@@ -7,7 +7,7 @@ C_PRESET ?= --cpuPreset:x86-64-v3
 SDL3_PREFIX ?= $(shell if pkg-config --exists sdl3 2>/dev/null; then pkg-config --variable=prefix sdl3; elif [ -d "$$HOME/sdl3" ]; then echo "$$HOME/sdl3"; fi)
 DEPS_LIB ?= $(shell if [ -d "$$HOME/deps/lib" ]; then echo "$$HOME/deps/lib"; fi)
 
-.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test play clean
+.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full deps test-invariants release-pkg play clean
 
 all: lib
 
@@ -107,9 +107,33 @@ client-net-test: client
 	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/join.log); \
 	  test -n "$$H1" && test "$$H1" = "$$H2" && echo "2-PEER BIT-EXACT VERIFIED: $$H1"
 
+client-net-test-full: client-full
+	./build/tank_client_full --host 17426 --max-frames:240 > build/host_full.log 2>&1 & \
+	  PID_H=$$!; sleep 0.25; \
+	  ./build/tank_client_full --join 127.0.0.1 17426 --max-frames:240 > build/join_full.log 2>&1 & \
+	  PID_J=$$!; wait $$PID_H; wait $$PID_J; \
+	  echo "--- HOST ---"; cat build/host_full.log; \
+	  echo "--- JOIN ---"; cat build/join_full.log; \
+	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/host_full.log); \
+	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/join_full.log); \
+	  test -n "$$H1" && test "$$H1" = "$$H2" && \
+	  grep -q 'audio(cannons=1,impacts=1)' build/host_full.log && \
+	  grep -q 'audio(cannons=1,impacts=1)' build/join_full.log && \
+	  echo "2-PEER FULL BIT-EXACT + AUDIO DEDUP VERIFIED: $$H1"
+
+deps:
+	./scripts/build_deps.sh
+
+test-invariants:
+	NIMONY="$(NIMONY)" SDL3_PREFIX="$(SDL3_PREFIX)" ./scripts/test_invariants.sh
+
+release-pkg: lib rollback client client-hud client-audio client-full
+	SDL3_PREFIX="$(SDL3_PREFIX)" ./scripts/package_release.sh "$(VERSION)"
+
 play:
 	@echo "Open http://localhost:8080/play.html (or open play.html directly in any browser)"
 	$(PYTHON) -m http.server 8080
 
 clean:
 	rm -rf build nimcache __pycache__
+

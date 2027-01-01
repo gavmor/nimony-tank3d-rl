@@ -1,0 +1,208 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  NIMONY_VER: 6.0.0-a02d1c5c4
+  NIMONY_URL: https://github.com/nim-lang/nimony-website/releases/download/nightly-6.0.0-a02d1c5c4/nimony-6.0.0-a02d1c5c4-linux_amd64.tar.xz
+  SDL3_PREFIX: /home/runner/sdl3
+  DEPS_DIR: /home/runner/deps
+
+jobs:
+  build-and-verify:
+    name: Build, Verify & Package (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      pkg_name: ${{ steps.meta.outputs.pkg_name }}
+      tarball: ${{ steps.meta.outputs.tarball }}
+      shafile: ${{ steps.meta.outputs.shafile }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute release metadata
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="build-${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          PKG_NAME="nimony-tank3d-rl-${TAG}-linux-x86_64"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "pkg_name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tarball=${PKG_NAME}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "shafile=${PKG_NAME}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Install system build & runtime packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential cmake ninja-build pkg-config patchelf \
+            libopenblas-dev libenet-dev libvulkan-dev glslang-tools \
+            mesa-vulkan-drivers vulkan-tools \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev libxtst-dev \
+            libwayland-dev libxkbcommon-dev libdecor-0-dev libegl-dev
+
+      - name: Cache Nimony 6.0.0 toolchain
+        id: cache-nimony
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/nimony
+          key: nimony-${{ env.NIMONY_VER }}-linux-amd64
+
+      - name: Install Nimony 6.0.0
+        if: steps.cache-nimony.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /home/runner/nimony
+          curl -fsSL "$NIMONY_URL" -o /tmp/nimony.tar.xz
+          tar -xJf /tmp/nimony.tar.xz -C /home/runner/nimony --strip-components=1
+          rm -f /tmp/nimony.tar.xz
+
+      - name: Add Nimony to PATH
+        run: |
+          echo "/home/runner/nimony/bin" >> "$GITHUB_PATH"
+          /home/runner/nimony/bin/nimony --version
+
+      - name: Cache SDL3 + Dear ImGui + miniaudio builds
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/sdl3
+            /home/runner/deps
+          key: deps-sdl3.4.22-imgui1.93.1-ma0.11.26-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
+
+      - name: Build native dependencies (SDL 3.4.22, ImGui v1.93.1, miniaudio 0.11.26)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: ./scripts/build_deps.sh
+
+      - name: Verify zero lenientnils pragmas across repository
+        run: |
+          if grep -rn '{\.feature:.*"lenientnils"' *.nim; then
+            echo "ERROR: lenientnils pragma found!" >&2
+            exit 1
+          fi
+          echo "Verified: zero lenientnils pragmas."
+
+      - name: Build & verify C-ABI RL library, ENet rollback & OpenBLAS PPO bench
+        run: |
+          make lib
+          make rollback
+          make ppo-bench
+
+      - name: Compile SPIR-V shaders & all 4 native client tiers (with live NIF purity plugin)
+        run: |
+          make client client-hud client-audio client-full
+
+      - name: Run 6 negative compile-time invariant proofs
+        run: |
+          make test-invariants
+
+      - name: Verify offscreen Vulkan SDL_gpu + Dear ImGui render (llvmpipe)
+        run: |
+          SDL_VIDEODRIVER=offscreen ./build/tank_client_full \
+            --cam:overview --headless-shot:build/ci_overview.ppm --steps:180
+          test -s build/ci_overview.ppm
+
+      - name: Verify live 2-peer ENet .passive lobby, countdown, rollback & audio dedup
+        run: |
+          make client-net-test
+          make client-net-test-full
+
+      - name: Verify .passive lobby timeout transition (npTimedOut)
+        run: |
+          OUT="$(./build/tank_client --join 127.0.0.1 19999 --max-frames:10)"
+          echo "$OUT"
+          grep -q "Connection to host timed out" <<< "$OUT"
+          grep -q "frame=0" <<< "$OUT"
+
+      - name: Package & smoke-test portable Linux x86_64 release tarball
+        run: |
+          ./scripts/package_release.sh "${{ steps.meta.outputs.tag }}"
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: |
+            build/dist/${{ steps.meta.outputs.tarball }}
+            build/dist/${{ steps.meta.outputs.shafile }}
+            play.html
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build-and-verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+
+      - name: Publish GitHub Release for green main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build-and-verify.outputs.tag }}
+          SHORT_SHA: ${{ needs.build-and-verify.outputs.short_sha }}
+          TARBALL: ${{ needs.build-and-verify.outputs.tarball }}
+          SHAFILE: ${{ needs.build-and-verify.outputs.shafile }}
+        run: |
+          SHA="$(awk '{print $1}' "dist/${SHAFILE}")"
+          cat << EOF > release_notes.md
+          Automated release for green \`main\` commit \`${GITHUB_SHA}\`.
+
+          ### Included Assets
+          - **\`${TARBALL}\`** — Portable Linux \`x86_64\` (\`x86-64-v3\` / AVX2, IEEE-754 \`-ffp-contract=off\`) bundle with \`libSDL3.so.0\` (SDL 3.4.22) and \`libenet.so.7\` pre-bundled under \`lib/\` (\`\$ORIGIN/lib\` RPATH):
+            - \`tank_client\` (lean SDL3 + Vulkan + ENet client)
+            - \`tank_client_hud\` (+ Dear ImGui \`v1.93.1\` \`fieldPairs\` Live Inspector & \`.passive\` Lobby GUI)
+            - \`tank_client_audio\` (+ \`miniaudio 0.11.26\` 3D spatial audio with CTFE \`.rodata\` waveforms)
+            - \`tank_client_full\` (HUD + 3D spatial audio)
+            - \`enet_rollback\` (headless 2-peer determinism benchmark)
+            - \`libtank3d_env.so\` (64-env vectorized C-ABI shared library)
+            - \`assets/ppo_weights_h48.bin\` + compiled Vulkan SPIR-V \`build/shaders/*.spv\`
+          - **\`play.html\`** — Zero-dependency standalone 3D WebGL human-vs-PPO browser racer
+          - **\`${SHAFILE}\`** — SHA-256 checksum (\`${SHA}\`)
+
+          ### Quick Start (Linux x86_64 with Vulkan)
+          \`\`\`bash
+          tar -xzf ${TARBALL}
+          cd ${TARBALL%.tar.gz}
+          ./tank_client_full            # WASD + Mouse vs trained PPO AI (with HUD & 3D audio)
+          ./tank_client_full --host     # Host 2-peer ENet UDP rollback match
+          ./tank_client_full --join <ip>
+          \`\`\`
+
+          ### Verified CI Gates Passed
+          - Nimony \`6.0.0\` strict non-nil build (zero \`lenientnils\`) + live NIF compiler plugin (\`plugins/check_sim_purity.nim\`)
+          - All 6 negative compile-time invariant proofs (\`MonoPcm\`, move-only \`VoicePool\`, non-nil \`ptr\`, \`Policy\` concept, \`Radians\`, NIF purity)
+          - Bit-exact 2-peer ENet rollback + \`.passive\` 3-2-1 countdown + rollback-deduplicated spatial audio
+          - Offscreen Vulkan \`SDL_gpu\` + Dear ImGui render & portable tarball smoke test
+          EOF
+
+          gh release create "$TAG" \
+            "dist/${TARBALL}" \
+            "dist/${SHAFILE}" \
+            "dist/play.html" \
+            --target "$GITHUB_SHA" \
+            --title "Build #${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
+            --notes-file release_notes.md \
+            --latest

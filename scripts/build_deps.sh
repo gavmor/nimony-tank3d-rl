@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Builds pinned native client dependencies into $SDL3_PREFIX and $DEPS_DIR:
+#   - SDL 3.4.22 (Wayland + X11 + Vulkan SDL_gpu + Offscreen)
+#   - Dear ImGui v1.93.1 + imgui_impl_sdl3 + imgui_impl_sdlgpu3 -> libimgui_sdl3.a
+#   - miniaudio 0.11.26 + third_party/miniaudio_shim.c         -> libminiaudio_tank.a
+#
+# System apt prerequisites (Ubuntu 24.04):
+#   sudo apt-get install -y build-essential cmake ninja-build pkg-config curl \
+#     libopenblas-dev libenet-dev libvulkan-dev glslang-tools mesa-vulkan-drivers \
+#     libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+#     libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libdecor-0-dev libegl-dev
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SDL3_VER="3.4.22"
+IMGUI_VER="1.93.1"
+MINIAUDIO_VER="0.11.26"
+
+SDL3_PREFIX="${SDL3_PREFIX:-$HOME/sdl3}"
+DEPS_DIR="${DEPS_DIR:-$HOME/deps}"
+DEPS_LIB="$DEPS_DIR/lib"
+WORK_DIR="${WORK_DIR:-/tmp/tank3d-deps-build}"
+NPROC="$(nproc 2>/dev/null || echo 4)"
+
+mkdir -p "$SDL3_PREFIX" "$DEPS_DIR/imgui" "$DEPS_DIR/miniaudio" "$DEPS_LIB" "$WORK_DIR"
+
+# 1. Build SDL 3.4.22 if not already installed in $SDL3_PREFIX
+if [ ! -f "$SDL3_PREFIX/lib/libSDL3.so" ]; then
+  echo "=== Building SDL $SDL3_VER -> $SDL3_PREFIX ==="
+  curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VER}/SDL3-${SDL3_VER}.tar.gz" \
+    -o "$WORK_DIR/SDL3.tar.gz"
+  rm -rf "$WORK_DIR/SDL3-${SDL3_VER}"
+  tar -xzf "$WORK_DIR/SDL3.tar.gz" -C "$WORK_DIR"
+  cmake -S "$WORK_DIR/SDL3-${SDL3_VER}" -B "$WORK_DIR/sdl3-build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$SDL3_PREFIX" \
+    -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
+    -DSDL_VULKAN=ON -DSDL_GPU=ON \
+    -DSDL_WAYLAND=ON -DSDL_X11=ON -DSDL_OFFSCREEN=ON \
+    -DSDL_AUDIO=OFF
+  cmake --build "$WORK_DIR/sdl3-build" -j "$NPROC"
+  cmake --install "$WORK_DIR/sdl3-build"
+else
+  echo "=== SDL $SDL3_VER already present at $SDL3_PREFIX ==="
+fi
+
+# 2. Fetch Dear ImGui v1.93.1 & compile static libimgui_sdl3.a
+if [ ! -f "$DEPS_DIR/imgui/src/imgui.h" ]; then
+  echo "=== Fetching Dear ImGui v$IMGUI_VER ==="
+  curl -fsSL "https://github.com/ocornut/imgui/archive/refs/tags/v${IMGUI_VER}.tar.gz" \
+    -o "$WORK_DIR/imgui.tar.gz"
+  rm -rf "$WORK_DIR/imgui-${IMGUI_VER}" "$DEPS_DIR/imgui/src"
+  tar -xzf "$WORK_DIR/imgui.tar.gz" -C "$WORK_DIR"
+  mv "$WORK_DIR/imgui-${IMGUI_VER}" "$DEPS_DIR/imgui/src"
+fi
+
+echo "=== Building libimgui_sdl3.a -> $DEPS_LIB ==="
+IMGUI_SRC="$DEPS_DIR/imgui/src"
+CXXFLAGS="-O2 -std=c++17 -I$IMGUI_SRC -I$IMGUI_SRC/backends -I$SDL3_PREFIX/include"
+g++ $CXXFLAGS -c "$IMGUI_SRC/imgui.cpp" -o "$WORK_DIR/imgui.o"
+g++ $CXXFLAGS -c "$IMGUI_SRC/imgui_draw.cpp" -o "$WORK_DIR/imgui_draw.o"
+g++ $CXXFLAGS -c "$IMGUI_SRC/imgui_tables.cpp" -o "$WORK_DIR/imgui_tables.o"
+g++ $CXXFLAGS -c "$IMGUI_SRC/imgui_widgets.cpp" -o "$WORK_DIR/imgui_widgets.o"
+g++ $CXXFLAGS -c "$IMGUI_SRC/backends/imgui_impl_sdl3.cpp" -o "$WORK_DIR/imgui_impl_sdl3.o"
+g++ $CXXFLAGS -c "$IMGUI_SRC/backends/imgui_impl_sdlgpu3.cpp" -o "$WORK_DIR/imgui_impl_sdlgpu3.o"
+g++ $CXXFLAGS -c "$REPO_ROOT/third_party/cimgui_sdl3.cpp" -o "$WORK_DIR/cimgui_sdl3.o"
+ar rcs "$DEPS_LIB/libimgui_sdl3.a" \
+  "$WORK_DIR/imgui.o" "$WORK_DIR/imgui_draw.o" "$WORK_DIR/imgui_tables.o" \
+  "$WORK_DIR/imgui_widgets.o" "$WORK_DIR/imgui_impl_sdl3.o" \
+  "$WORK_DIR/imgui_impl_sdlgpu3.o" "$WORK_DIR/cimgui_sdl3.o"
+
+# 3. Fetch miniaudio 0.11.26 & compile static libminiaudio_tank.a
+if [ ! -f "$DEPS_DIR/miniaudio/miniaudio.h" ]; then
+  echo "=== Fetching miniaudio $MINIAUDIO_VER ==="
+  curl -fsSL "https://raw.githubusercontent.com/mackron/miniaudio/${MINIAUDIO_VER}/miniaudio.h" \
+    -o "$DEPS_DIR/miniaudio/miniaudio.h"
+fi
+
+echo "=== Building libminiaudio_tank.a -> $DEPS_LIB ==="
+gcc -O2 -I"$DEPS_DIR/miniaudio" -c "$REPO_ROOT/third_party/miniaudio_shim.c" -o "$WORK_DIR/miniaudio_shim.o"
+ar rcs "$DEPS_LIB/libminiaudio_tank.a" "$WORK_DIR/miniaudio_shim.o"
+
+ls -lh "$SDL3_PREFIX/lib/libSDL3.so"* "$DEPS_LIB/libimgui_sdl3.a" "$DEPS_LIB/libminiaudio_tank.a"
+echo "=== Dependencies ready ==="
