@@ -685,7 +685,8 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: 
                  telem: var HudTelemetry; session: NetSession;
                  overYaw, overPitch, overDist: float32;
                  aimWorld: Vec3; showReticle: bool;
-                 outVp: var Mat4; outShotPath: string) =
+                 outVp: var Mat4; outShotPath: string;
+                 outRgbaFile: nil ptr File = nil) =
   ## Reads ONLY the immutable interpolated `RenderState` + `grid` — cannot mutate simulation state.
   let cmd = SDL_AcquireGPUCommandBuffer(r.dev)
   if cmd == nil: return
@@ -872,7 +873,7 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: 
       SDL_EndGPURenderPass(uiPass)
 
   let rbBuf = r.readbackBuf
-  if r.headless and outShotPath.len > 0 and rbBuf != nil:
+  if r.headless and rbBuf != nil and (outShotPath.len > 0 or outRgbaFile != nil):
     let cp = SDL_BeginGPUCopyPass(cmd)
     if cp != nil:
       var src = SDL_GPUTextureRegion(texture: targetTex, mip_level: 0'u32, layer: 0'u32, x: 0'u32, y: 0'u32, z: 0'u32, w: tw, h: th, d: 1'u32)
@@ -887,21 +888,23 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: 
 
     let mappedPx = SDL_MapGPUTransferBuffer(r.dev, rbBuf, false)
     if mappedPx != nil:
-      let pixels = cast[ptr UncheckedArray[uint8]](mappedPx)
-      var rgb = newSeq[uint8](int(tw * th) * 3)
-      for p in 0 ..< int(tw * th):
-        rgb[p * 3 + 0] = pixels[p * 4 + 0]
-        rgb[p * 3 + 1] = pixels[p * 4 + 1]
-        rgb[p * 3 + 2] = pixels[p * 4 + 2]
+      if outRgbaFile != nil:
+        discard outRgbaFile[].writeBuffer(mappedPx, int(tw * th) * 4)
+      if outShotPath.len > 0:
+        let pixels = cast[ptr UncheckedArray[uint8]](mappedPx)
+        var rgb = newSeq[uint8](int(tw * th) * 3)
+        for p in 0 ..< int(tw * th):
+          rgb[p * 3 + 0] = pixels[p * 4 + 0]
+          rgb[p * 3 + 1] = pixels[p * 4 + 1]
+          rgb[p * 3 + 2] = pixels[p * 4 + 2]
+        var f: File = default(File)
+        if open(f, outShotPath, fmWrite):
+          try: f.write("P6\n" & $tw & " " & $th & "\n255\n")
+          except: discard
+          discard f.writeBuffer(addr rgb[0], rgb.len)
+          f.close()
+          echo "Saved offscreen Vulkan render (", tw, "x", th, ") -> ", outShotPath
       SDL_UnmapGPUTransferBuffer(r.dev, rbBuf)
-
-      var f: File = default(File)
-      if open(f, outShotPath, fmWrite):
-        try: f.write("P6\n" & $tw & " " & $th & "\n255\n")
-        except: discard
-        discard f.writeBuffer(addr rgb[0], rgb.len)
-        f.close()
-        echo "Saved offscreen Vulkan render (", tw, "x", th, ") -> ", outShotPath
   else:
     discard SDL_SubmitGPUCommandBuffer(cmd)
 
@@ -997,6 +1000,8 @@ proc main() =
   var shaderDir = "build/shaders"
   var shotPath = ""
   var shotOnPhase = ""
+  var recordPath = ""
+  var cdTicksOverride = 0
   var shotSteps = 240
   var maxFrames = 0
   var initCam = camChase
@@ -1029,6 +1034,10 @@ proc main() =
       shotPath = arg.substr(16)
     elif arg.startsWith("--shot-on-phase:"):
       shotOnPhase = arg.substr(16)
+    elif arg.startsWith("--record-rgba:"):
+      recordPath = arg.substr(14)
+    elif arg.startsWith("--cd-ticks:"):
+      cdTicksOverride = safeParseInt(arg.substr(11), 0)
     elif arg.startsWith("--steps:"):
       shotSteps = safeParseInt(arg.substr(8), 240)
     elif arg.startsWith("--max-frames:"):
@@ -1041,7 +1050,7 @@ proc main() =
       initCam = camChase
     i += 1
 
-  let headless = shotPath.len > 0 or maxFrames > 0
+  let headless = shotPath.len > 0 or recordPath.len > 0 or maxFrames > 0
   let localSlot = if mode == cmJoin: 1 else: 0
 
   let pol = loadPpoPolicy(weightsPath)
@@ -1054,7 +1063,10 @@ proc main() =
   # Non-blocking `.passive` ENet lobby + 3-2-1 countdown driven by 30 Hz TickScheduler
   var sched = default(TickScheduler)
   var session = NetSession(phase: npOffline)
-  let cdTicksPerSec = if headless: 3'i32 else: 30'i32
+  let cdTicksPerSec = if cdTicksOverride > 0: int32(cdTicksOverride)
+                      elif recordPath.len > 0: 20'i32
+                      elif headless: 3'i32
+                      else: 30'i32
 
   if mode == cmHost or mode == cmJoin:
     if enet_initialize() != 0:
@@ -1093,7 +1105,7 @@ proc main() =
                                          ticksPerSec = cdTicksPerSec))
       stepScheduler(sched)  # Enter npConnecting immediately before first render frame
 
-  let wantGpu = (not headless) or (shotPath.len > 0)
+  let wantGpu = (not headless) or (shotPath.len > 0) or (recordPath.len > 0)
   var gpuSess: GpuSession = if wantGpu: initGpuSession(shaderDir, headless) else: GpuDisabled()
   if wantGpu:
     case gpuSess
@@ -1102,6 +1114,17 @@ proc main() =
       return
     of GpuActive(r):
       discard r
+
+  var vidFile: File = default(File)
+  var vidOpen = false
+  if recordPath.len > 0:
+    if open(vidFile, recordPath, fmWrite):
+      vidOpen = true
+    else:
+      echo "ERROR: failed to open video output: ", recordPath
+      shutdownSession(session)
+      shutdownGpuSession(gpuSess)
+      return
 
   when defined(hud):
     var hud = default(HudCtx)
@@ -1142,8 +1165,19 @@ proc main() =
   var rollbackCount = 0
   var maxRollbackDepth = 0
 
-  # Fast-path headless Vulkan render verification (--headless-shot without ENet)
-  if shotPath.len > 0 and mode != cmHost and mode != cmJoin:
+  # Fast-path headless Vulkan render / video capture (--headless-shot or --record-rgba without ENet)
+  if (shotPath.len > 0 or vidOpen) and mode != cmHost and mode != cmJoin:
+    tuning.chaseDist = 15.0'f32
+    tuning.orbitPitch = 0.42'f32
+    if vidOpen:
+      # Warm up Dear ImGui frame 1 before streaming recorded frames
+      let rs0 = interpolate(prevWorld[], world[], 0.0'f32, visualErr)
+      case gpuSess
+      of GpuDisabled(): discard
+      of GpuActive(r):
+        renderScene(r, rs0, world.grid, 0, camMode, -0.35'f32, tuning, telem, session,
+                    overYaw, overPitch, overDist, aimWorld, true, lastVp, "")
+
     for s in 0 ..< shotSteps:
       let obs0 = buildObsForTank(world[], 0)
       let obs1 = buildObsForTank(world[], 1)
@@ -1153,15 +1187,38 @@ proc main() =
       let yaw0 = Radians(float32(arctan2(float64(-(Checkpoints[cp0][1] - world.tanks[0].pos.z)), float64(Checkpoints[cp0][0] - world.tanks[0].pos.x))))
       let cp1 = int(world.gateIdx[1]) mod NumCps
       let yaw1 = Radians(float32(arctan2(float64(-(Checkpoints[cp1][1] - world.tanks[1].pos.z)), float64(Checkpoints[cp1][0] - world.tanks[1].pos.x))))
-      let fire0 = (s == shotSteps - 25)
+      let fire0 = if vidOpen: (s == 165 or s == 255) else: (s == shotSteps - 25)
+      let fire1 = if vidOpen: (s == 210) else: false
       let inp0 = packInput(a0[0], a0[1], yaw0, fire0, false, false)
-      let inp1 = packInput(a1[0], a1[1], yaw1, false, false, false)
+      let inp1 = packInput(a1[0], a1[1], yaw1, fire1, false, false)
       advanceBackend(world[], prevWorld[], inp0, inp1, audioQ)
       when defined(audio):
         let lFwd = rotVec(world.tanks[0].q, v3(1.0'f32, 0.0'f32, 0.0'f32))
         drainAudioQueue(audio, audioQ, 0, world.tanks[0].pos, lFwd, v3(0.0'f32, 1.0'f32, 0.0'f32))
       else:
         audioQ.len = 0
+
+      if vidOpen:
+        if camMode == camOverview:
+          overYaw += 0.0026'f32
+        let rs = interpolate(prevWorld[], world[], 1.0'f32, visualErr)
+        telem.frame = rs.frame
+        telem.rollbacks = rollbackCount
+        telem.maxRollbackDepth = maxRollbackDepth
+        telem.carvedTotal = rs.carvedTotal
+        telem.maxRut = rs.maxRut
+        telem.renderAlpha = 1.0'f32
+        telem.playerPos = rs.tanks[0].pos
+        telem.rivalPos = rs.tanks[1].pos
+        when defined(audio):
+          var hasDev = false
+          getAudioStats(audio, telem.audioCannons, telem.audioImpacts, hasDev)
+        aimWorld = rs.tanks[1].pos
+        case gpuSess
+        of GpuDisabled(): discard
+        of GpuActive(r):
+          renderScene(r, rs, world.grid, 0, camMode, -0.35'f32, tuning, telem, session,
+                      overYaw, overPitch, overDist, aimWorld, true, lastVp, "", addr vidFile)
 
     let rs = interpolate(prevWorld[], world[], 0.5'f32, visualErr)
     telem.frame = rs.frame
@@ -1180,16 +1237,18 @@ proc main() =
     echo "Headless sim advanced ", shotSteps, " frames | gates=", rs.tanks[0].gateIdx, "/", rs.tanks[1].gateIdx,
          " | carved=", rs.carvedTotal, " m3 | maxRut=", rs.maxRut, " m"
     aimWorld = rs.tanks[1].pos
-    tuning.chaseDist = 15.0'f32
-    tuning.orbitPitch = 0.42'f32
-    case gpuSess
-    of GpuDisabled(): discard
-    of GpuActive(r):
-      # Frame 1 warms up Dear ImGui layout & font atlas; Frame 2 captures final composite
-      renderScene(r, rs, world.grid, 0, camMode, -0.35'f32, tuning, telem, session,
-                  overYaw, overPitch, overDist, aimWorld, true, lastVp, "")
-      renderScene(r, rs, world.grid, 0, camMode, -0.35'f32, tuning, telem, session,
-                  overYaw, overPitch, overDist, aimWorld, true, lastVp, shotPath)
+    if shotPath.len > 0:
+      case gpuSess
+      of GpuDisabled(): discard
+      of GpuActive(r):
+        # Frame 1 warms up Dear ImGui layout & font atlas; Frame 2 captures final composite
+        renderScene(r, rs, world.grid, 0, camMode, -0.35'f32, tuning, telem, session,
+                    overYaw, overPitch, overDist, aimWorld, true, lastVp, "")
+        renderScene(r, rs, world.grid, 0, camMode, -0.35'f32, tuning, telem, session,
+                    overYaw, overPitch, overDist, aimWorld, true, lastVp, shotPath)
+    if vidOpen:
+      vidFile.close()
+      echo "Recorded ", shotSteps, " RGBA8 frames (1280x720) -> ", recordPath
     echo "WorldState FNV-1a64 = ", stateHash(world[])
     when defined(hud):
       `=destroy`(hud)
@@ -1199,6 +1258,14 @@ proc main() =
     return
 
   # Interactive (or --max-frames ENet rollback) 30 Hz sim + unlocked render interpolation loop
+  if vidOpen:
+    let rs0 = interpolate(prevWorld[], world[], 0.0'f32, visualErr)
+    case gpuSess
+    of GpuDisabled(): discard
+    of GpuActive(r):
+      renderScene(r, rs0, world.grid, localSlot, camMode, -0.35'f32, tuning, telem, session,
+                  overYaw, overPitch, overDist, aimWorld, false, lastVp, "")
+
   var running = true
   var pendingFire = false
   var pendingUnflip = false
@@ -1498,6 +1565,29 @@ proc main() =
       else:
         audioQ.len = 0
 
+      if vidOpen:
+        if camMode == camOverview:
+          overYaw += 0.0022'f32
+        decayVisualError(visualErr, tuning.smoothingRate, 1.0'f32 / 30.0'f32)
+        let rs = interpolate(prevWorld[], world[], 1.0'f32, visualErr)
+        telem.frame = rs.frame
+        telem.rollbacks = rollbackCount
+        telem.maxRollbackDepth = maxRollbackDepth
+        telem.carvedTotal = rs.carvedTotal
+        telem.maxRut = rs.maxRut
+        telem.renderAlpha = 1.0'f32
+        telem.playerPos = rs.tanks[localSlot].pos
+        telem.rivalPos = rs.tanks[1 - localSlot].pos
+        when defined(audio):
+          var hasDev = false
+          getAudioStats(audio, telem.audioCannons, telem.audioImpacts, hasDev)
+        aimWorld = rs.tanks[1 - localSlot].pos
+        case gpuSess
+        of GpuDisabled(): discard
+        of GpuActive(r):
+          renderScene(r, rs, world.grid, localSlot, camMode, -0.35'f32, tuning, telem, session,
+                      overYaw, overPitch, overDist, aimWorld, false, lastVp, "", addr vidFile)
+
   # Settle final delayed ENet packets in --max-frames CI mode (only when npActive)
   if maxFrames > 0 and session.phase == npActive:
     for _ in 0 ..< 40:
@@ -1536,6 +1626,9 @@ proc main() =
         let rs = interpolate(prevWorld[], world[], 1.0'f32, visualErr)
         renderScene(r, rs, world.grid, localSlot, camMode, -0.35'f32, tuning, telem, session,
                     overYaw, overPitch, overDist, aimWorld, false, lastVp, shotPath)
+
+  if vidOpen:
+    vidFile.close()
 
   var audioStr = ""
   when defined(audio):
