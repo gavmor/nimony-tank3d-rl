@@ -16,6 +16,7 @@ const
   TotalGates* = NumLaps * NumCps
   EpisodeSteps* = 1260
   GateRadius* = 6.2'f32
+  MaxTrackSpeed* = 14.5'f32
 
   ObsDim* = 21
   ActDim* = 2
@@ -460,7 +461,6 @@ proc stepTank3D*(g: var SoilGrid; t: var Tank3D;
   const
     Mass = 4200.0'f32
     Gravity = 9.81'f32
-    MaxTrackSpeed = 14.5'f32
 
   let targetL = clampF(leftCmd, -1.0'f32, 1.0'f32) * MaxTrackSpeed
   let targetR = clampF(rightCmd, -1.0'f32, 1.0'f32) * MaxTrackSpeed

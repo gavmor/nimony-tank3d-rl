@@ -85,7 +85,7 @@ jobs:
           path: |
             /home/runner/sdl3
             /home/runner/deps
-          key: deps-linux-sdl3.4.22-imgui1.93.1-ma0.11.26-cgltf1.15-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
+          key: deps-linux-sdl3.4.22-imgui1.93.1-implot1.1-ma0.11.26-cgltf1.15-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
 
       - name: Build native dependencies
         if: steps.cache-deps.outputs.cache-hit != 'true'
@@ -204,7 +204,7 @@ jobs:
           path: |
             /Users/runner/sdl3
             /Users/runner/deps
-          key: deps-macos-arm64-sdl3.4.22-imgui1.93.1-ma0.11.26-cgltf1.15-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
+          key: deps-macos-arm64-sdl3.4.22-imgui1.93.1-implot1.1-ma0.11.26-cgltf1.15-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
 
       - name: Build native dependencies (Metal SDL3, ImGui, miniaudio, cgltf)
         if: steps.cache-deps.outputs.cache-hit != 'true'
@@ -302,7 +302,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: C:\deps
-          key: deps-win-ucrt64-imgui1.93.1-ma0.11.26-cgltf1.15-enet1.3.18-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
+          key: deps-win-ucrt64-imgui1.93.1-implot1.1-ma0.11.26-cgltf1.15-enet1.3.18-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
 
       - name: Build ImGui, miniaudio, cgltf & ENet static libraries
         if: steps.cache-deps.outputs.cache-hit != 'true'

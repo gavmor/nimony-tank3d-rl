@@ -983,8 +983,8 @@ proc submitAndReadback(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
 
 proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; vfx: VfxSystem;
                  focusIdx: int; camMode: CamMode; orbitYawOff: float32; tuning: var HudTuning;
-                 telem: var HudTelemetry; soilParams: var SoilParams;
-                 menuBufs: var HudMenuBufs; session: NetSession;
+                 telem: var HudTelemetry; drivetrain: HudDrivetrain; dtHist: var DrivetrainHistory;
+                 soilParams: var SoilParams; menuBufs: var HudMenuBufs; session: NetSession;
                  hudActions: var HudActions;
                  overYaw, overPitch, overDist: float32;
                  aimWorld: Vec3; showReticle: bool;
@@ -1003,7 +1003,7 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; vfx: VfxSy
 
   ensureDepthTex(r, tw, th)
   uploadSoilTexture(r, cmd, grid)
-  prepareClientHud(r.headless, cmd, tw, th, rs, focusIdx, tuning, telem,
+  prepareClientHud(r.headless, cmd, tw, th, rs, focusIdx, tuning, telem, drivetrain, dtHist,
                    soilParams, menuBufs, session, hudActions)
 
   let lightVP = computeSunVP()
@@ -1152,6 +1152,7 @@ type
     maxFrames: int
     initCam: CamMode
     headless: bool
+    devHud: bool
     localSlot: int
 
   ClientApp = object
@@ -1165,6 +1166,9 @@ type
     visualErr: array[2, Vec3]
     tuning: HudTuning
     telem: HudTelemetry
+    dtTelem: HudDrivetrain
+    dtHist: DrivetrainHistory
+    lastInps: array[2, NetInput]
     menuBufs: HudMenuBufs
     hudActions: HudActions
     wan: WanSyncState
@@ -1195,6 +1199,7 @@ proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
   of "--vs-ai": cfg.mode = cmVsAi; cfg.explicitMode = true
   of "--spectate": cfg.mode = cmSpectate; cfg.explicitMode = true
   of "--headless": cfg.headless = true; cfg.explicitMode = true
+  of "--dev-hud": cfg.devHud = true
   of "--no-gltf": cfg.modelPath = ""
   of "--cam:overview": cfg.initCam = camOverview
   of "--cam:gunner": cfg.initCam = camGunner
@@ -1310,8 +1315,12 @@ proc initClientApp(cfg: ClientConfig): ClientApp =
     audioQ: default(AudioQueue),
     visualErr: [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)],
     tuning: HudTuning(chaseDist: 13.5'f32, orbitPitch: 0.36'f32, smoothingRate: 14.0'f32,
-                      mouseSteer: false, yawAssist: false, centerlineStart: false, twinStick: false),
+                      mouseSteer: false, yawAssist: false, centerlineStart: false,
+                      twinStick: false, showGameplayHud: true, showDevOverlay: cfg.devHud),
     telem: default(HudTelemetry),
+    dtTelem: default(HudDrivetrain),
+    dtHist: default(DrivetrainHistory),
+    lastInps: [default(NetInput), default(NetInput)],
     menuBufs: initHudMenuBufs(cfg.hostIp, $cfg.port, cfg.roomCode),
     hudActions: default(HudActions),
     wan: initWanSync(int32(cfg.inputDelay)),
@@ -1340,6 +1349,9 @@ proc resetMatchWorld(app: var ClientApp; keepSoilParams: bool) =
   seedInputDelaySlots(app)
   app.visualErr = [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)]
   app.lastRemote = default(NetInput)
+  app.lastInps = [default(NetInput), default(NetInput)]
+  app.dtTelem = default(HudDrivetrain)
+  app.dtHist = default(DrivetrainHistory)
   app.holdYawActive = false
   app.rollbackCount = 0
   app.maxRollbackDepth = 0
@@ -1348,7 +1360,8 @@ proc freeClientApp(app: ClientApp) =
   dealloc(app.remoteKnown); dealloc(app.remoteInps); dealloc(app.localInps)
   dealloc(app.ring); dealloc(app.world); dealloc(app.prevWorld)
 
-proc updateTelemetry(app: var ClientApp; rs: RenderState; alpha: float32; localSlot: int) =
+proc updateTelemetry(app: var ClientApp; rs: RenderState; alpha: float32;
+                     localSlot: int; isAiDriven: bool = false) =
   app.telem.frame = rs.frame
   app.telem.rollbacks = app.rollbackCount
   app.telem.maxRollbackDepth = app.maxRollbackDepth
@@ -1359,6 +1372,13 @@ proc updateTelemetry(app: var ClientApp; rs: RenderState; alpha: float32; localS
   app.telem.rivalPos = rs.tanks[1 - localSlot].pos
   app.telem.frameAdv = app.wan.smoothedAdv
   app.telem.desyncDetected = app.wan.desyncDetected
+  app.dtTelem = computeDrivetrainTelemetry(rs, app.lastInps, localSlot, isAiDriven)
+
+proc recordDrivetrainTick(app: var ClientApp; localSlot: int; isAiDriven: bool) =
+  let zeroErr = [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)]
+  let rsNow = interpolate(app.prevWorld[], app.world[], 1.0'f32, zeroErr)
+  let dt = computeDrivetrainTelemetry(rsNow, app.lastInps, localSlot, isAiDriven)
+  recordDrivetrainSample(app.dtHist, app.world.frame, dt)
 
 proc renderIfActive(gpuSess: var GpuSession; app: var ClientApp; rs: RenderState;
                     focusIdx: int; orbitYawOff: float32; session: NetSession;
@@ -1367,8 +1387,8 @@ proc renderIfActive(gpuSess: var GpuSession; app: var ClientApp; rs: RenderState
   of GpuDisabled(): discard
   of GpuActive(r):
     renderScene(r, rs, app.world.grid, app.vfx, focusIdx, app.camMode, orbitYawOff, app.tuning,
-                app.telem, app.world.soilParams, app.menuBufs, session, app.hudActions,
-                app.overYaw, app.overPitch, app.overDist,
+                app.telem, app.dtTelem, app.dtHist, app.world.soilParams, app.menuBufs, session,
+                app.hudActions, app.overYaw, app.overPitch, app.overDist,
                 app.aimWorld, showReticle, app.lastVp, shotPath, vidFile)
 
 proc aimYawTowardNextGate(w: ClientWorld; slot: int): Radians =
@@ -1394,7 +1414,9 @@ proc runHeadlessOfflineCapture(cfg: ClientConfig; app: var ClientApp; gpuSess: v
     let fire1 = if vidOpen: (s == 210) else: false
     let inp0 = packInput(a0[0], a0[1], aimYawTowardNextGate(app.world[], 0), fire0, false, false)
     let inp1 = packInput(a1[0], a1[1], aimYawTowardNextGate(app.world[], 1), fire1, false, false)
+    app.lastInps = [inp0, inp1]
     advanceBackend(app.world[], app.prevWorld[], inp0, inp1, app.audioQ)
+    recordDrivetrainTick(app, 0, isAiDriven = true)
     ingestVfxQueue(app.vfx, app.audioQ, app.world.tanks)
     stepVfx(app.vfx, 1.0'f32 / 30.0'f32)
     when defined(audio):
@@ -1407,7 +1429,7 @@ proc runHeadlessOfflineCapture(cfg: ClientConfig; app: var ClientApp; gpuSess: v
     if vidOpen:
       if app.camMode == camOverview: app.overYaw += 0.0026'f32
       let rs = interpolate(app.prevWorld[], app.world[], 1.0'f32, app.visualErr)
-      updateTelemetry(app, rs, 1.0'f32, 0)
+      updateTelemetry(app, rs, 1.0'f32, 0, isAiDriven = true)
       when defined(audio):
         var hasDev = false
         getAudioStats(cast[ptr AudioEngine](audioPtr)[], app.telem.audioCannons, app.telem.audioImpacts, hasDev)
@@ -1415,7 +1437,7 @@ proc runHeadlessOfflineCapture(cfg: ClientConfig; app: var ClientApp; gpuSess: v
       renderIfActive(gpuSess, app, rs, 0, -0.35'f32, session, true, "", addr vidFile)
 
   let rs = interpolate(app.prevWorld[], app.world[], 0.5'f32, app.visualErr)
-  updateTelemetry(app, rs, 0.5'f32, 0)
+  updateTelemetry(app, rs, 0.5'f32, 0, isAiDriven = true)
   when defined(audio):
     var hasDev = false
     getAudioStats(cast[ptr AudioEngine](audioPtr)[], app.telem.audioCannons, app.telem.audioImpacts, hasDev)
@@ -1445,6 +1467,8 @@ proc handleKeyDown(ke: ptr SDL_KeyboardEvent; app: var ClientApp; cfg: ClientCon
     app.tuning.centerlineStart = not app.tuning.centerlineStart
     if cfg.mode == cmVsAi or cfg.mode == cmSpectate:
       resetMatchWorld(app, keepSoilParams = true)
+  elif ke.scancode == SDL_SCANCODE_H:
+    app.tuning.showGameplayHud = not app.tuning.showGameplayHud
   elif ke.scancode == SDL_SCANCODE_F:
     app.pendingUnflip = true
     app.holdYawActive = false
@@ -1497,9 +1521,13 @@ proc pollSdlEvents(app: var ClientApp; cfg: ClientConfig; gpuSess: GpuSession; p
     if ev.`type` == SDL_EVENT_QUIT:
       app.running = false
     elif ev.`type` == SDL_EVENT_KEY_DOWN:
-      var uiKb = false
-      when defined(hud): uiKb = igWantCaptureKeyboard()
-      if not uiKb: handleKeyDown(cast[ptr SDL_KeyboardEvent](addr ev), app, cfg)
+      let ke = cast[ptr SDL_KeyboardEvent](addr ev)
+      if ke.scancode == SDL_SCANCODE_F3 and not ke.repeat:
+        app.tuning.showDevOverlay = not app.tuning.showDevOverlay
+      else:
+        var uiKb = false
+        when defined(hud): uiKb = igWantCaptureKeyboard()
+        if not uiKb: handleKeyDown(ke, app, cfg)
     elif ev.`type` == SDL_EVENT_MOUSE_MOTION:
       handleMouseMotion(cast[ptr SDL_MouseMotionEvent](addr ev), app, gpuSess)
     else:
@@ -1547,6 +1575,11 @@ proc pumpActiveNet(session: NetSession; app: var ClientApp) =
                         earliestMispred, app.audioQ, app.rollbackCount, app.maxRollbackDepth):
       captureRollbackVisualError(oldVis, app.world[], app.visualErr)
       copyWorld(app.prevWorld[], app.world[])
+      let lastF = max(0, int(app.world.frame) - 1)
+      let lp = int(session.localPlayer)
+      app.lastInps[lp] = app.localInps[lastF]
+      app.lastInps[1 - lp] = app.remoteInps[lastF]
+      rewindDrivetrainHistory(app.dtHist, earliestMispred)
 
 proc mergeGamepadInput(app: var ClientApp; padPtr: nil pointer; curSlot: int;
                        lc, rc: var float32; fire, unflip, boost: var bool) =
@@ -1713,13 +1746,15 @@ proc applyHudActions(cfg: var ClientConfig; app: var ClientApp;
       resetMatchWorld(app, keepSoilParams = false)
   app.hudActions = default(HudActions)
 
-proc stepReplayTick(app: var ClientApp) =
+proc stepReplayTick(app: var ClientApp; localSlot: int) =
   let f = int(app.world.frame)
   if f >= app.repFrames.len:
     app.running = false
     return
   let rf = app.repFrames[f]
+  app.lastInps = [rf.i0, rf.i1]
   advanceBackend(app.world[], app.prevWorld[], rf.i0, rf.i1, app.audioQ)
+  recordDrivetrainTick(app, localSlot, isAiDriven = true)
 
 proc stepSimTick(cfg: var ClientConfig; app: var ClientApp; sched: var TickScheduler;
                  session: var NetSession; gpuSess: var GpuSession;
@@ -1736,7 +1771,7 @@ proc stepSimTick(cfg: var ClientConfig; app: var ClientApp; sched: var TickSched
     app.running = false
   of npOffline, npActive:
     if app.repMode:
-      stepReplayTick(app); return
+      stepReplayTick(app, cfg.localSlot); return
     pumpActiveNet(session, app)
     let f = int(app.world.frame)
     if (cfg.maxFrames > 0 and f >= cfg.maxFrames) or f >= MaxFramesBuf:
@@ -1751,7 +1786,9 @@ proc stepSimTick(cfg: var ClientConfig; app: var ClientApp; sched: var TickSched
     let rInp = sendAndPredictRemote(session, app, f, targetF, pol, fallbackBot)
     let i0 = if curSlot == 0: activeLocal else: rInp
     let i1 = if curSlot == 1: activeLocal else: rInp
+    app.lastInps = [i0, i1]
     advanceBackend(app.world[], app.prevWorld[], i0, i1, app.audioQ)
+    recordDrivetrainTick(app, curSlot, isAiDriven = (cfg.mode == cmSpectate))
     advanceConfirmedFrame(app.wan, app.remoteKnown, app.world.frame)
     maybeSendSyncCheck(app.wan, session, app.world.frame, app.ring)
     maybeFinishRace(cfg, app, session, curSlot)
@@ -1781,10 +1818,10 @@ proc renderInteractiveFrame(cfg: ClientConfig; app: var ClientApp; session: NetS
       getAudioStats(ap[], app.telem.audioCannons, app.telem.audioImpacts, hasDev)
     else:
       discard audioPtr; app.audioQ.len = 0
-    updateTelemetry(app, rs, alpha, cfg.localSlot)
+    updateTelemetry(app, rs, alpha, cfg.localSlot, isAiDriven = (cfg.mode == cmSpectate))
     renderScene(r, rs, app.world.grid, app.vfx, cfg.localSlot, app.camMode, app.orbitYawOff,
-                app.tuning, app.telem, app.world.soilParams, app.menuBufs, session,
-                app.hudActions, app.overYaw, app.overPitch, app.overDist,
+                app.tuning, app.telem, app.dtTelem, app.dtHist, app.world.soilParams, app.menuBufs,
+                session, app.hudActions, app.overYaw, app.overPitch, app.overDist,
                 app.aimWorld, cfg.mode != cmSpectate, app.lastVp, "")
     let nowMs = SDL_GetTicks()
     if nowMs - app.lastTitleMs >= 160'u64:
@@ -1814,7 +1851,7 @@ proc renderHeadlessFrame(cfg: ClientConfig; app: var ClientApp; session: NetSess
   if app.camMode == camOverview: app.overYaw += 0.0022'f32
   decayVisualError(app.visualErr, app.tuning.smoothingRate, 1.0'f32 / 30.0'f32)
   let rs = interpolate(app.prevWorld[], app.world[], 1.0'f32, app.visualErr)
-  updateTelemetry(app, rs, 1.0'f32, cfg.localSlot)
+  updateTelemetry(app, rs, 1.0'f32, cfg.localSlot, isAiDriven = true)
   when defined(audio):
     var hasDev = false
     getAudioStats(cast[ptr AudioEngine](audioPtr)[], app.telem.audioCannons, app.telem.audioImpacts, hasDev)
@@ -1845,6 +1882,7 @@ proc settleFinalNetPackets(cfg: ClientConfig; app: var ClientApp; session: NetSe
     discard audioPtr; app.audioQ.len = 0
   if cfg.shotPath.len > 0:
     let rs = interpolate(app.prevWorld[], app.world[], 1.0'f32, app.visualErr)
+    updateTelemetry(app, rs, 1.0'f32, cfg.localSlot, isAiDriven = true)
     renderIfActive(gpuSess, app, rs, cfg.localSlot, -0.35'f32, session, false, cfg.shotPath)
 
 proc runInteractiveLoop(cfg: var ClientConfig; app: var ClientApp; sched: var TickScheduler;

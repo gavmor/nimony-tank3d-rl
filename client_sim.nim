@@ -100,10 +100,18 @@ type
   RenderTank* = object
     pos*: Vec3
     q*: Quat
+    vel*: Vec3
+    angVel*: Vec3
+    leftSpin*: float32
+    rightSpin*: float32
+    bellyDrag*: float32
+    avgRutUnder*: float32
     turretYaw*: Radians
     turretPitch*: Radians
     recoil*: float32
     gateIdx*: int32
+    fireCd*: int32
+    flipped*: bool
 
   RenderShell* = object
     pos*: Vec3
@@ -188,17 +196,32 @@ func nlerpQuat(a, b: Quat; t: float32): Quat {.inline.} =
     w: a.w + (b.w * s - a.w) * t
   ))
 
+func interpolateTank(a, b: ClientWorld; i: int; t: float32; err: Vec3): RenderTank =
+  let ta = a.tanks[i]
+  let tb = b.tanks[i]
+  result = RenderTank(
+    pos: lerpV3(ta.pos, tb.pos, t) + err,
+    q: nlerpQuat(ta.q, tb.q, t),
+    vel: lerpV3(ta.vel, tb.vel, t),
+    angVel: lerpV3(ta.angVel, tb.angVel, t),
+    leftSpin: lerpF(ta.leftSpin, tb.leftSpin, t),
+    rightSpin: lerpF(ta.rightSpin, tb.rightSpin, t),
+    bellyDrag: lerpF(ta.bellyDrag, tb.bellyDrag, t),
+    avgRutUnder: lerpF(ta.avgRutUnder, tb.avgRutUnder, t),
+    turretYaw: Radians(a.turretYaw[i]) + angleDiff(Radians(b.turretYaw[i]), Radians(a.turretYaw[i])) * t,
+    turretPitch: Radians(lerpF(a.turretPitch[i], b.turretPitch[i], t)),
+    recoil: lerpF(a.recoil[i], b.recoil[i], t),
+    gateIdx: b.gateIdx[i],
+    fireCd: b.fireCd[i],
+    flipped: tb.flipped
+  )
+
 func interpolate*(a, b: ClientWorld; alpha: float32; visualErr: array[2, Vec3]): RenderState =
   ## Pure projection from (prevWorld, currWorld) -> read-only RenderState + rollback visual smoothing.
   result = default(RenderState)
   let t = clampF(alpha, 0.0'f32, 1.0'f32)
   for i in 0 ..< 2:
-    result.tanks[i].pos = lerpV3(a.tanks[i].pos, b.tanks[i].pos, t) + visualErr[i]
-    result.tanks[i].q = nlerpQuat(a.tanks[i].q, b.tanks[i].q, t)
-    result.tanks[i].turretYaw = Radians(a.turretYaw[i]) + angleDiff(Radians(b.turretYaw[i]), Radians(a.turretYaw[i])) * t
-    result.tanks[i].turretPitch = Radians(lerpF(a.turretPitch[i], b.turretPitch[i], t))
-    result.tanks[i].recoil = lerpF(a.recoil[i], b.recoil[i], t)
-    result.tanks[i].gateIdx = b.gateIdx[i]
+    result.tanks[i] = interpolateTank(a, b, i, t, visualErr[i])
   for s in 0 ..< MaxShells:
     result.shells[s].active = b.shells[s].active
     if b.shells[s].active != 0'u8:

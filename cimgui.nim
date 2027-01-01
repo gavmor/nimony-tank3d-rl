@@ -21,12 +21,32 @@ proc igPrepareDrawData*(cmd: ptr SDL_GPUCommandBuffer) {.importc, cdecl.}
 proc igRenderDrawData*(cmd: ptr SDL_GPUCommandBuffer; rp: ptr SDL_GPURenderPass) {.importc, cdecl.}
 
 proc igBegin*(name: cstring): bool {.importc, cdecl.}
+proc igBeginGameplayHud*(name: cstring; x, y, w, h, bgAlpha: cfloat): bool {.importc, cdecl.}
+proc igEndGameplayHud*() {.importc, cdecl.}
+proc igBeginDevWindow*(name: cstring; x, y, w, h: cfloat): bool {.importc, cdecl.}
+proc igEndDevWindow*() {.importc, cdecl.}
+proc igBeginHudOverlay*(name: cstring; x, y, w, h, bgAlpha: cfloat): bool {.importc, cdecl.}
 proc igEnd*() {.importc, cdecl.}
 proc igSetNextWindowPos*(x, y: cfloat) {.importc, cdecl.}
 proc igSetNextWindowSize*(w, h: cfloat) {.importc, cdecl.}
 proc igPushIDStr*(id: cstring) {.importc, cdecl.}
 proc igPopID*() {.importc, cdecl.}
 proc igTextUnformatted*(txt: cstring) {.importc, cdecl.}
+proc igTextColoredRGBA*(r, g, b, a: cfloat; txt: cstring) {.importc, cdecl.}
+proc igProgressBarColored*(fraction, w, h: cfloat; overlay: cstring; r, g, b, a: cfloat) {.importc, cdecl.}
+proc igDrawBipolarBar*(valNorm, w, h: cfloat; overlay: cstring;
+                       posR, posG, posB, negR, negG, negB: cfloat) {.importc, cdecl.}
+proc igDrawDrivetrainPanel*(leftCmd, rightCmd, leftSpin, rightSpin, maxSpin,
+                            leftSlip, rightSlip, turretRelYaw, bellyDrag, avgRut: cfloat;
+                            flipped, boostActive, teamCobalt: bool) {.importc, cdecl.}
+proc igPlotDrivetrainActuation*(timeSec, leftCmdSpd, rightCmdSpd, leftSpin, rightSpin, fwdSpd: ptr cfloat;
+                                count, head, capacity: cint; maxSpin, windowSec, height: cfloat;
+                                interactive: bool) {.importc, cdecl.}
+proc igPlotDrivetrainSoilSlip*(timeSec, slipPct, rutCm, bellyCm: ptr cfloat;
+                               count, head, capacity: cint; windowSec, height: cfloat;
+                               interactive: bool) {.importc, cdecl.}
+proc igPlotDevYawDiff*(timeSec, diffCmd, yawRate: ptr cfloat;
+                       count, head, capacity: cint; windowSec, height: cfloat) {.importc, cdecl.}
 proc igSliderFloat*(label: cstring; v: ptr cfloat; vMin, vMax: cfloat): bool {.importc, cdecl.}
 proc igDragInt*(label: cstring; v: ptr cint; speed: cfloat): bool {.importc, cdecl.}
 proc igCheckbox*(label: cstring; v: ptr bool): bool {.importc, cdecl.}
@@ -66,6 +86,33 @@ proc initHudCtx*(win: nil ptr SDL_Window; dev: ptr SDL_GPUDevice;
 
 template uiWindow*(title: cstring; body: untyped) =
   if igBegin(title):
+    try:
+      body
+    finally:
+      igEnd()
+  else:
+    igEnd()
+
+template uiGameplayHud*(title: cstring; x, y, w, h, bgAlpha: cfloat; body: untyped) =
+  if igBeginGameplayHud(title, x, y, w, h, bgAlpha):
+    try:
+      body
+    finally:
+      igEndGameplayHud()
+  else:
+    igEndGameplayHud()
+
+template uiDevWindow*(title: cstring; x, y, w, h: cfloat; body: untyped) =
+  if igBeginDevWindow(title, x, y, w, h):
+    try:
+      body
+    finally:
+      igEndDevWindow()
+  else:
+    igEndDevWindow()
+
+template uiHudOverlay*(title: cstring; x, y, w, h, bgAlpha: cfloat; body: untyped) =
+  if igBeginHudOverlay(title, x, y, w, h, bgAlpha):
     try:
       body
     finally:
