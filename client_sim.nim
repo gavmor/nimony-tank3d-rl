@@ -275,8 +275,7 @@ proc stepClientWorld*(w: var ClientWorld; inp0, inp1: NetInput;
           w.shells[sIdx].active = 1'u8
           w.shells[sIdx].owner = uint8(i)
           w.tanks[i].vel = w.tanks[i].vel - dir * 0.45'f32
-          if not isResim:
-            pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: uint8(i), kind: evCannonFire, muzzlePos: muzzle))
+          pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: uint8(i), kind: evCannonFire, muzzlePos: muzzle))
           break
 
     if int(w.gateIdx[i]) < TotalGates:
@@ -340,8 +339,7 @@ proc stepClientWorld*(w: var ClientWorld; inp0, inp1: NetInput;
             hit = true
     if hit:
       blastCrater(w, sp.x, sp.z)
-      if not isResim:
-        pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: w.shells[sIdx].owner, kind: evHeImpact, hitPos: sp, energy: 1.0'f32))
+      pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: w.shells[sIdx].owner, kind: evHeImpact, hitPos: sp, energy: 1.0'f32))
       for ti in 0 ..< 2:
         let tx = w.tanks[ti].pos.x - sp.x
         let tz = w.tanks[ti].pos.z - sp.z
@@ -359,9 +357,12 @@ proc stepClientWorld*(w: var ClientWorld; inp0, inp1: NetInput;
 proc rollbackAndResim*(w: var ClientWorld; ring: ptr UncheckedArray[ClientWorld];
                        localInps, remoteInps: ptr UncheckedArray[NetInput];
                        localSlot: int; earliestMispred: int32;
+                       audioQ: var AudioQueue;
                        rollbackCount, maxRollbackDepth: var int): bool =
-  ## Pure headless rollback + re-simulation. Suppresses duplicate audio (`isResim = true`)
-  ## and physically cannot invoke GPU uploads because sdl3_gpu is never imported.
+  ## Pure headless rollback + re-simulation. Emits tagged one-shot audio events
+  ## into `audioQ` so newly-discovered remote shots play while `AudioEngine`'s
+  ## `(frame, sourceId)` watermark deduplicates replays. Physically cannot invoke
+  ## GPU uploads because `sdl3_gpu` is never imported.
   if earliestMispred >= w.frame:
     return false
   let depth = int(w.frame - earliestMispred)
@@ -372,11 +373,10 @@ proc rollbackAndResim*(w: var ClientWorld; ring: ptr UncheckedArray[ClientWorld]
     maxRollbackDepth = depth
   let targetFrame = w.frame
   copyWorld(w, ring[int(earliestMispred) and RingMask])
-  var dummyAudio = default(AudioQueue)
   while w.frame < targetFrame:
     let f = int(w.frame)
     copyWorld(ring[f and RingMask], w)
     let i0 = if localSlot == 0: localInps[f] else: remoteInps[f]
     let i1 = if localSlot == 1: localInps[f] else: remoteInps[f]
-    stepClientWorld(w, i0, i1, dummyAudio, isResim = true)
+    stepClientWorld(w, i0, i1, audioQ, isResim = true)
   result = true

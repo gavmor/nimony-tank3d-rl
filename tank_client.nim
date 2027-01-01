@@ -572,6 +572,37 @@ proc drawRenderTanks(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer; rp: ptr SDL_
     let barMat = mat4Mul(mat4Mul(turMat, mat4RotZ(tk.turretPitch)), mat4Translate(-tk.recoil * 0.42'f32, 0.0'f32, 0.0'f32))
     drawGpuMesh(cmd, rp, r.barrelMesh, vp, barMat, 0.0'f32)
 
+proc computeCameraPose(rs: RenderState; grid: SoilGrid; focusIdx: int;
+                       camMode: CamMode; orbitYawOff: float32; tuning: HudTuning;
+                       overYaw, overPitch, overDist: float32;
+                       outEye, outCtr: var Vec3) =
+  let focusTk = rs.tanks[focusIdx]
+  if camMode == camOverview:
+    outCtr = v3(32.0'f32, 2.2'f32, 24.0'f32)
+    outEye = v3(
+      outCtr.x + float32(cos(float64(overPitch)) * cos(float64(overYaw))) * overDist,
+      outCtr.y + float32(sin(float64(overPitch))) * overDist,
+      outCtr.z + float32(cos(float64(overPitch)) * sin(float64(overYaw))) * overDist
+    )
+  elif camMode == camGunner:
+    let ty = focusTk.turretYaw
+    let dx = float32(cos(float64(ty)))
+    let dz = float32(-sin(float64(ty)))
+    outEye = v3(focusTk.pos.x - dx * 5.2'f32, focusTk.pos.y + 3.1'f32, focusTk.pos.z - dz * 5.2'f32)
+    outCtr = v3(focusTk.pos.x + dx * 14.0'f32, focusTk.pos.y + 1.0'f32, focusTk.pos.z + dz * 14.0'f32)
+  else:
+    let fwd = rotVec(focusTk.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
+    let hy = float32(arctan2(float64(-fwd.z), float64(fwd.x)))
+    let cy = hy + orbitYawOff
+    let horiz = float32(cos(float64(tuning.orbitPitch))) * tuning.chaseDist
+    let ex = focusTk.pos.x - float32(cos(float64(cy))) * horiz
+    let ez = focusTk.pos.z + float32(sin(float64(cy))) * horiz
+    var gh, gs, gr = 0.0'f32
+    sampleSoilObs(grid, ex, ez, gh, gs, gr)
+    let ey = max(focusTk.pos.y + float32(sin(float64(tuning.orbitPitch))) * tuning.chaseDist + 1.8'f32, gh + 1.2'f32)
+    outEye = v3(ex, ey, ez)
+    outCtr = v3(focusTk.pos.x + float32(cos(float64(hy))) * 3.5'f32, focusTk.pos.y + 1.1'f32, focusTk.pos.z - float32(sin(float64(hy))) * 3.5'f32)
+
 proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: int;
                  camMode: CamMode; orbitYawOff: float32; tuning: var HudTuning;
                  telem: var HudTelemetry;
@@ -612,33 +643,9 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; focusIdx: 
   else:
     discard telem
 
-  let focusTk = rs.tanks[focusIdx]
-  var eye, ctr: Vec3
-  if camMode == camOverview:
-    ctr = v3(32.0'f32, 2.2'f32, 24.0'f32)
-    eye = v3(
-      ctr.x + float32(cos(float64(overPitch)) * cos(float64(overYaw))) * overDist,
-      ctr.y + float32(sin(float64(overPitch))) * overDist,
-      ctr.z + float32(cos(float64(overPitch)) * sin(float64(overYaw))) * overDist
-    )
-  elif camMode == camGunner:
-    let ty = focusTk.turretYaw
-    let dx = float32(cos(float64(ty)))
-    let dz = float32(-sin(float64(ty)))
-    eye = v3(focusTk.pos.x - dx * 5.2'f32, focusTk.pos.y + 3.1'f32, focusTk.pos.z - dz * 5.2'f32)
-    ctr = v3(focusTk.pos.x + dx * 14.0'f32, focusTk.pos.y + 1.0'f32, focusTk.pos.z + dz * 14.0'f32)
-  else:
-    let fwd = rotVec(focusTk.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
-    let hy = float32(arctan2(float64(-fwd.z), float64(fwd.x)))
-    let cy = hy + orbitYawOff
-    let horiz = float32(cos(float64(tuning.orbitPitch))) * tuning.chaseDist
-    let ex = focusTk.pos.x - float32(cos(float64(cy))) * horiz
-    let ez = focusTk.pos.z + float32(sin(float64(cy))) * horiz
-    var gh, gs, gr = 0.0'f32
-    sampleSoilObs(grid, ex, ez, gh, gs, gr)
-    let ey = max(focusTk.pos.y + float32(sin(float64(tuning.orbitPitch))) * tuning.chaseDist + 1.8'f32, gh + 1.2'f32)
-    eye = v3(ex, ey, ez)
-    ctr = v3(focusTk.pos.x + float32(cos(float64(hy))) * 3.5'f32, focusTk.pos.y + 1.1'f32, focusTk.pos.z - float32(sin(float64(hy))) * 3.5'f32)
+  var eye = default(Vec3)
+  var ctr = default(Vec3)
+  computeCameraPose(rs, grid, focusIdx, camMode, orbitYawOff, tuning, overYaw, overPitch, overDist, eye, ctr)
 
   let fovy = if camMode == camGunner: 0.85'f32 else: 0.78'f32
   let proj = mat4PerspZO(fovy, float32(tw) / float32(th), 0.3'f32, 220.0'f32)
@@ -972,8 +979,8 @@ proc main() =
       let inp1 = packInput(a1[0], a1[1], yaw1, false, false, false)
       stepClientWorld(world[], inp0, inp1, audioQ, isResim = false)
       when defined(audio):
-        let lRight = rotVec(world.tanks[0].q, v3(0.0'f32, 0.0'f32, 1.0'f32))
-        drainAudioQueue(audio, audioQ, 0, world.tanks[0].pos, lRight)
+        let lFwd = rotVec(world.tanks[0].q, v3(1.0'f32, 0.0'f32, 0.0'f32))
+        drainAudioQueue(audio, audioQ, 0, world.tanks[0].pos, lFwd, v3(0.0'f32, 1.0'f32, 0.0'f32))
       else:
         audioQ.len = 0
 
@@ -1108,7 +1115,7 @@ proc main() =
       if earliestMispred < world.frame:
         let oldVis = [world.tanks[0].pos + visualErr[0], world.tanks[1].pos + visualErr[1]]
         if rollbackAndResim(world[], ring, localInps, remoteInps, localSlot,
-                            earliestMispred, rollbackCount, maxRollbackDepth):
+                            earliestMispred, audioQ, rollbackCount, maxRollbackDepth):
           captureRollbackVisualError(oldVis, world[], visualErr)
           copyWorld(prevWorld[], world[])
 
@@ -1215,17 +1222,20 @@ proc main() =
       let i1 = if localSlot == 1: lInp else: rInp
       stepClientWorld(world[], i0, i1, audioQ, isResim = false)
 
-    # Drain deduplicated audio events after sim ticks settle
-    when defined(audio):
-      let lRight = rotVec(world.tanks[localSlot].q, v3(0.0'f32, 0.0'f32, 1.0'f32))
-      drainAudioQueue(audio, audioQ, localSlot, world.tanks[localSlot].pos, lRight)
-    else:
-      audioQ.len = 0
-
     if not headless and wantGpu:
       decayVisualError(visualErr, tuning.smoothingRate, renderDtSec)
       let alpha = clampF(float32(accumMs / 33.3333), 0.0'f32, 1.0'f32)
       let rs = interpolate(prevWorld[], world[], alpha, visualErr)
+
+      when defined(audio):
+        var camEye = default(Vec3)
+        var camCtr = default(Vec3)
+        computeCameraPose(rs, world.grid, localSlot, camMode, orbitYawOff, tuning,
+                          overYaw, overPitch, overDist, camEye, camCtr)
+        let camFwd = v3(camCtr.x - camEye.x, camCtr.y - camEye.y, camCtr.z - camEye.z)
+        drainAudioQueue(audio, audioQ, localSlot, camEye, camFwd, v3(0.0'f32, 1.0'f32, 0.0'f32))
+      else:
+        audioQ.len = 0
 
       telem.frame = rs.frame
       telem.rollbacks = rollbackCount
@@ -1257,6 +1267,12 @@ proc main() =
                     " | " & $(spd div 10) & "." & $(spd mod 10) & " m/s | rut " &
                     $(int(world.maxRut * 100.0)) & "cm | RB " & $rollbackCount & " (max " & $maxRollbackDepth & "f)"
         discard SDL_SetWindowTitle(renderer.win, toCString(title))
+    else:
+      when defined(audio):
+        let lFwd = rotVec(world.tanks[localSlot].q, v3(1.0'f32, 0.0'f32, 0.0'f32))
+        drainAudioQueue(audio, audioQ, localSlot, world.tanks[localSlot].pos, lFwd, v3(0.0'f32, 1.0'f32, 0.0'f32))
+      else:
+        audioQ.len = 0
 
   # Settle final delayed ENet packets in --max-frames CI mode
   if enetHost != nil and maxFrames > 0:
@@ -1280,7 +1296,12 @@ proc main() =
                   remoteKnown[f] = 1'u8
           if pkt != nil: enet_packet_destroy(pkt)
       discard rollbackAndResim(world[], ring, localInps, remoteInps, localSlot,
-                               earliestMispred, rollbackCount, maxRollbackDepth)
+                               earliestMispred, audioQ, rollbackCount, maxRollbackDepth)
+    when defined(audio):
+      let lFwd = rotVec(world.tanks[localSlot].q, v3(1.0'f32, 0.0'f32, 0.0'f32))
+      drainAudioQueue(audio, audioQ, localSlot, world.tanks[localSlot].pos, lFwd, v3(0.0'f32, 1.0'f32, 0.0'f32))
+    else:
+      audioQ.len = 0
 
     if shotPath.len > 0 and wantGpu:
       let rs = interpolate(prevWorld[], world[], 1.0'f32, visualErr)
