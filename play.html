@@ -365,6 +365,27 @@ const Checkpoints = [
 const WheelX = [-1.65, 0.0, 1.65, -1.65, 0.0, 1.65];
 const WheelZ = [-1.35, -1.35, -1.35, 1.35, 1.35, 1.35];
 const WheelRestY = -0.65, WheelRadius = 0.45, SuspRestLen = 0.72;
+const BodyPts = [
+  [ 0.00, -0.28,  0.00, 0.20],
+  [ 1.10, -0.22,  0.00, 0.20],
+  [-1.10, -0.22,  0.00, 0.20],
+  [ 2.00,  0.04,  0.00, 0.26],
+  [ 1.95,  0.00, -0.82, 0.28],
+  [ 1.95,  0.00,  0.82, 0.28],
+  [-1.90,  0.04,  0.00, 0.26],
+  [-1.85,  0.00, -0.82, 0.28],
+  [-1.85,  0.00,  0.82, 0.28],
+  [ 0.00,  0.04, -1.32, 0.30],
+  [ 0.00,  0.04,  1.32, 0.30],
+  [ 1.22,  0.22, -0.82, 0.26],
+  [ 1.22,  0.22,  0.82, 0.26],
+  [-1.62,  0.22, -0.82, 0.26],
+  [-1.62,  0.22,  0.82, 0.26],
+  [ 0.35,  0.74, -0.45, 0.34],
+  [ 0.35,  0.74,  0.45, 0.34],
+  [-0.75,  0.74, -0.45, 0.34],
+  [-0.75,  0.74,  0.45, 0.34]
+];
 
 function clampF(x, lo, hi) { return x < lo ? lo : (x > hi ? hi : x); }
 function v3(x, y, z) { return { x, y, z }; }
@@ -516,6 +537,16 @@ function sampleSoil(g, wx, wz) {
   return { h, soft, rut, n: { x: -dhdx * invL, y: invL, z: -dhdz * invL } };
 }
 
+function sampleSoilHeight(g, wx, wz) {
+  const cx = clampF(wx / CellSize, 1.0, GridW - 3);
+  const cz = clampF(wz / CellSize, 1.0, GridD - 3);
+  const ix = Math.floor(cx), iz = Math.floor(cz);
+  const fx = cx - ix, fz = cz - iz;
+  const i00 = iz * GridW + ix, i10 = i00 + 1, i01 = i00 + GridW, i11 = i01 + 1;
+  return (g.height[i00] + (g.height[i10] - g.height[i00]) * fx) * (1.0 - fz)
+       + (g.height[i01] + (g.height[i11] - g.height[i01]) * fx) * fz;
+}
+
 function carveMultiPassRut(g, wx, wz, loadN, slipSpeed, soft, sideDirX, sideDirZ, stats) {
   const ix = Math.floor(wx / CellSize + 0.5);
   const iz = Math.floor(wz / CellSize + 0.5);
@@ -530,6 +561,46 @@ function carveMultiPassRut(g, wx, wz, loadN, slipSpeed, soft, sideDirX, sideDirZ
   const slipTerm = 0.40 + clampF(slipSpeed * 0.22, 0.0, 2.2);
   const churnBoost = 1.0 + Math.min(g.rutDepth[idx] * 0.85, 0.95);
   let delta = soft * soft * pressureTerm * slipTerm * churnBoost * 0.024;
+  if (delta < 0.0005) return 0;
+  if (curDepth + delta > maxDepth) delta = maxDepth - curDepth;
+
+  g.height[idx] -= delta;
+  g.rutDepth[idx] += delta;
+  stats.carvedTotal += delta;
+  if (g.rutDepth[idx] > stats.maxRut) stats.maxRut = g.rutDepth[idx];
+
+  const sx = sideDirX > 0.35 ? 1 : (sideDirX < -0.35 ? -1 : 0);
+  const sz = sideDirZ > 0.35 ? 1 : (sideDirZ < -0.35 ? -1 : 0);
+  const berm = delta * 0.18;
+  if (sx !== 0 || sz !== 0) {
+    g.height[(iz + sz) * GridW + (ix + sx)] += berm;
+    g.height[(iz - sz) * GridW + (ix - sx)] += berm;
+  } else {
+    g.height[(iz + 1) * GridW + ix] += berm;
+    g.height[(iz - 1) * GridW + ix] += berm;
+  }
+  if (g.softness[idx] > 0.45) {
+    g.softness[idx] = Math.min(0.98, g.softness[idx] + delta * 0.22);
+  }
+  g.dirty = true;
+  return delta;
+}
+
+function carveBodyImpact(g, wx, wz, loadN, scrapeSpeed, pen, soft, sideDirX, sideDirZ, stats) {
+  const ix = Math.floor(wx / CellSize + 0.5);
+  const iz = Math.floor(wz / CellSize + 0.5);
+  if (ix < 2 || ix >= GridW - 2 || iz < 2 || iz >= GridD - 2) return 0;
+
+  const idx = iz * GridW + ix;
+  const maxDepth = 0.25 + soft * 1.15;
+  const curDepth = g.baseHeight[idx] - g.height[idx];
+  if (curDepth >= maxDepth) return 0;
+
+  const softTerm = Math.max(soft * soft, 0.14);
+  const pressureTerm = clampF(loadN / 11000.0, 0.0, 2.0);
+  const scrapeTerm = 0.08 + clampF(scrapeSpeed * 0.25, 0.0, 2.4);
+  const penBoost = 1.0 + clampF(pen * 0.8, 0.0, 0.6);
+  let delta = softTerm * pressureTerm * scrapeTerm * penBoost * 0.024;
   if (delta < 0.0005) return 0;
   if (curDepth + delta > maxDepth) delta = maxDepth - curDepth;
 
@@ -683,18 +754,63 @@ function stepTank3D(g, t, leftCmd, rightCmd, boostMul, braking, stats, onMudSpra
   }
   t.avgRutUnder = rutAccum / 6.0;
 
-  const hull = sampleSoil(g, t.pos.x, t.pos.z);
-  const bellyPen = hull.h - (t.pos.y - 0.48);
-  if (bellyPen > 0.0) {
-    t.bellyDrag = bellyPen;
-    const bellyLift = bellyPen * 16000.0 - vDot(t.vel, hull.n) * 3500.0;
-    if (bellyLift > 0.0) force = vAdd(force, vMul(hull.n, bellyLift));
-    const dragK = (2600.0 + 4800.0 * hull.soft) * clampF(bellyPen * 2.5, 0.0, 1.6);
-    force = vSub(force, vMul(t.vel, dragK));
-    torque = vSub(torque, vMul(t.angVel, dragK * 0.45));
-  } else {
-    t.bellyDrag = 0.0;
+  let maxBodyPen = 0.0;
+  for (let bi = 0; bi < BodyPts.length; bi++) {
+    const bp = BodyPts[bi];
+    const rWorld = rotVec(t.q, v3(bp[0], bp[1], bp[2]));
+    const pWorld = vAdd(t.pos, rWorld);
+    if (sampleSoilHeight(g, pWorld.x, pWorld.z) <= pWorld.y - bp[3]) continue;
+
+    const smp = sampleSoil(g, pWorld.x, pWorld.z);
+    const pen = smp.h - (pWorld.y - bp[3]);
+    if (pen > maxBodyPen) maxBodyPen = pen;
+
+    const pVel = vAdd(t.vel, vCross(t.angVel, rWorld));
+    const clampedPen = clampF(pen, 0.0, 0.90);
+    const vNorm = vDot(pVel, smp.n);
+    const stiff = 16000.0 * (1.0 - 0.45 * smp.soft);
+    const damp = 2400.0 * (1.0 + 0.45 * smp.soft);
+    let fNorm = clampedPen * stiff - vNorm * damp;
+    if (fNorm < 0.0) fNorm = 0.0;
+
+    const vTan = vSub(pVel, vMul(smp.n, vNorm));
+    const vTanSq = vLenSq(vTan);
+    const vTanSpd = vTanSq > 1e-8 ? Math.sqrt(vTanSq) : 0.0;
+    const impactSpd = vNorm < 0.0 ? -vNorm : 0.0;
+    const scrape = vTanSpd + impactSpd * 1.6;
+
+    let fTan = v3(0, 0, 0);
+    if (vTanSpd > 1e-4) {
+      const muBody = 0.55 + 0.35 * smp.soft;
+      const plowK = (1200.0 + 2400.0 * smp.soft) * clampF(pen * 2.5, 0.0, 1.5);
+      const rawDrag = Math.min(vTanSpd * (1800.0 + plowK), fNorm * muBody + vTanSpd * plowK);
+      const fDrag = Math.min(rawDrag, vTanSpd * 3800.0);
+      fTan = vMul(vTan, -fDrag / vTanSpd);
+    }
+    const pf = vAdd(vMul(smp.n, fNorm), fTan);
+    force = vAdd(force, pf);
+    torque = vAdd(torque, vCross(rWorld, pf));
+
+    let sx = right.x, sz = right.z;
+    const hSpd2 = vTan.x * vTan.x + vTan.z * vTan.z;
+    if (hSpd2 > 0.04) {
+      const invH = 1.0 / Math.sqrt(hSpd2);
+      sx = -vTan.z * invH;
+      sz = vTan.x * invH;
+    } else {
+      const rSpd2 = rWorld.x * rWorld.x + rWorld.z * rWorld.z;
+      if (rSpd2 > 0.04) {
+        const invR = 1.0 / Math.sqrt(rSpd2);
+        sx = rWorld.x * invR;
+        sz = rWorld.z * invR;
+      }
+    }
+    const carved = carveBodyImpact(g, pWorld.x, pWorld.z, fNorm, scrape, pen, smp.soft, sx, sz, stats);
+    if (onMudSpray && carved > 0.002 && scrape > 1.8 && Math.random() < 0.35) {
+      onMudSpray(pWorld, v3(sx * 2.0, 2.2, sz * 2.0));
+    }
   }
+  t.bellyDrag = maxBodyPen;
 
   const brakeDamp = braking ? 2600.0 : 150.0;
   force = vSub(force, vMul(t.vel, brakeDamp));
