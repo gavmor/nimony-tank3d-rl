@@ -31,14 +31,14 @@ if ls "$REPO_ROOT/build/shaders/"*.msl >/dev/null 2>&1; then
 fi
 cp "$REPO_ROOT/play.html" "$REPO_ROOT/README.md" "$REPO_ROOT/LICENSE" "$STAGE/"
 
-# Bundle libSDL3 + libenet dylibs and rewrite install names to @rpath
+# Bundle libSDL3 + libenet dylibs and rewrite install names directly to @executable_path/lib
 SDL3_DYLIB="$(ls "$SDL3_PREFIX/lib"/libSDL3*.dylib | head -n 1)"
 SDL3_REAL="$(python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$SDL3_DYLIB")"
 SDL3_ID="$(otool -D "$SDL3_REAL" | tail -n 1 | xargs)"
 SDL3_BASE="$(basename "$SDL3_ID")"
 cp "$SDL3_REAL" "$STAGE/lib/$SDL3_BASE"
 chmod 755 "$STAGE/lib/$SDL3_BASE"
-install_name_tool -id "@rpath/$SDL3_BASE" "$STAGE/lib/$SDL3_BASE"
+install_name_tool -id "@executable_path/lib/$SDL3_BASE" "$STAGE/lib/$SDL3_BASE"
 codesign --force --sign - "$STAGE/lib/$SDL3_BASE"
 
 ENET_DEP="$(otool -L "$REPO_ROOT/build/tank_client" | awk '/libenet/ {print $1; exit}')"
@@ -48,20 +48,19 @@ if [ -n "$ENET_DEP" ] && [ -f "$ENET_DEP" ]; then
   ENET_BASE="$(basename "$ENET_DEP")"
   cp "$ENET_REAL" "$STAGE/lib/$ENET_BASE"
   chmod 755 "$STAGE/lib/$ENET_BASE"
-  install_name_tool -id "@rpath/$ENET_BASE" "$STAGE/lib/$ENET_BASE"
+  install_name_tool -id "@executable_path/lib/$ENET_BASE" "$STAGE/lib/$ENET_BASE"
   codesign --force --sign - "$STAGE/lib/$ENET_BASE"
 fi
 
 for bin in "${BINS[@]}"; do
-  install_name_tool -add_rpath "@executable_path/lib" "$STAGE/$bin" 2>/dev/null || true
   SDL_OLD="$(otool -L "$STAGE/$bin" | awk '/libSDL3/ {print $1; exit}')"
   if [ -n "$SDL_OLD" ]; then
-    install_name_tool -change "$SDL_OLD" "@rpath/$SDL3_BASE" "$STAGE/$bin"
+    install_name_tool -change "$SDL_OLD" "@executable_path/lib/$SDL3_BASE" "$STAGE/$bin"
   fi
   if [ -n "$ENET_DEP" ] && [ -n "$ENET_BASE" ]; then
     ENET_OLD="$(otool -L "$STAGE/$bin" | awk '/libenet/ {print $1; exit}')"
     if [ -n "$ENET_OLD" ]; then
-      install_name_tool -change "$ENET_OLD" "@rpath/$ENET_BASE" "$STAGE/$bin"
+      install_name_tool -change "$ENET_OLD" "@executable_path/lib/$ENET_BASE" "$STAGE/$bin"
     fi
   fi
   codesign --force --sign - "$STAGE/$bin"
