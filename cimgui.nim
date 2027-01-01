@@ -7,9 +7,9 @@
 #   - Generic compile-time reflection `inspect[T: object]` via `fieldPairs`
 
 when defined(macosx):
-  {.passL: "-limgui_sdl3 -lc++ -lm".}
+  {.passL: "-limgui_sdl3 -lSDL3 -lc++ -lm".}
 else:
-  {.passL: "-limgui_sdl3 -lstdc++ -lm".}
+  {.passL: "-limgui_sdl3 -lSDL3 -lstdc++ -lm".}
 
 import sdl3_gpu
 
