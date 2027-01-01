@@ -108,7 +108,7 @@ jobs:
         run: |
           make client client-hud client-audio client-full
 
-      - name: Run 6 negative compile-time invariant proofs
+      - name: Run 6 negative compile-time invariant proofs & 5/5 FLMM maintainability gate
         run: |
           make test-invariants
 
@@ -118,10 +118,11 @@ jobs:
             --cam:overview --headless-shot:build/ci_overview.ppm --steps:180
           test -s build/ci_overview.ppm
 
-      - name: Verify live 2-peer ENet .passive lobby, countdown, rollback & audio dedup
+      - name: Verify live 2-peer ENet .passive lobby, room-token auth, rollback & audio dedup
         run: |
           make client-net-test
           make client-net-test-full
+          make client-net-auth-test
 
       - name: Verify .passive lobby timeout transition (npTimedOut)
         run: |

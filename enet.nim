@@ -62,6 +62,7 @@ proc enet_packet_destroy*(packet: ptr ENetPacket) {.importc, header: "<enet/enet
 proc enet_peer_send*(peer: ptr ENetPeer; channelID: uint8;
                      packet: ptr ENetPacket): cint {.importc, header: "<enet/enet.h>".}
 proc enet_peer_disconnect*(peer: ptr ENetPeer; data: uint32) {.importc, header: "<enet/enet.h>".}
+proc enet_peer_disconnect_now*(peer: ptr ENetPeer; data: uint32) {.importc, header: "<enet/enet.h>".}
 proc enet_peer_reset*(peer: ptr ENetPeer) {.importc, header: "<enet/enet.h>".}
 
 proc enetHostSentBytes*(host: ptr ENetHost): uint32 {.inline.} =

@@ -7,7 +7,7 @@ C_PRESET ?= --cpuPreset:x86-64-v3
 SDL3_PREFIX ?= $(shell if pkg-config --exists sdl3 2>/dev/null; then pkg-config --variable=prefix sdl3; elif [ -d "$$HOME/sdl3" ]; then echo "$$HOME/sdl3"; fi)
 DEPS_LIB ?= $(shell if [ -d "$$HOME/deps/lib" ]; then echo "$$HOME/deps/lib"; fi)
 
-.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full deps test-invariants release-pkg play clean
+.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test check-flmm deps test-invariants release-pkg play clean
 
 all: lib
 
@@ -120,6 +120,27 @@ client-net-test-full: client-full
 	  grep -q 'audio(cannons=1,impacts=1)' build/host_full.log && \
 	  grep -q 'audio(cannons=1,impacts=1)' build/join_full.log && \
 	  echo "2-PEER FULL BIT-EXACT + AUDIO DEDUP VERIFIED: $$H1"
+
+client-net-auth-test: client
+	./build/tank_client --host 17427 --room:secret42 --max-frames:60 > build/auth_host.log 2>&1 & \
+	  PID_H=$$!; sleep 0.25; \
+	  ./build/tank_client --join 127.0.0.1 17427 --room:wrongcode --max-frames:60 > build/auth_bad.log 2>&1 || true; \
+	  sleep 0.15; \
+	  ./build/tank_client --join 127.0.0.1 17427 --room:secret42 --max-frames:60 > build/auth_good.log 2>&1 & \
+	  PID_G=$$!; wait $$PID_H; wait $$PID_G; \
+	  echo "--- AUTH BAD ---"; cat build/auth_bad.log; \
+	  echo "--- AUTH HOST ---"; cat build/auth_host.log; \
+	  echo "--- AUTH GOOD ---"; cat build/auth_good.log; \
+	  grep -q "Invalid room code or protocol mismatch" build/auth_bad.log && \
+	  grep -q "frame=0" build/auth_bad.log && \
+	  grep -q "rejected peer" build/auth_host.log && \
+	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/auth_host.log); \
+	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/auth_good.log); \
+	  test -n "$$H1" && test "$$H1" = "$$H2" && \
+	  echo "ENET ROOM-TOKEN AUTH VERIFIED (bad rejected, valid matched: $$H1)"
+
+check-flmm:
+	$(PYTHON) scripts/check_flmm.py --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
 
 deps:
 	./scripts/build_deps.sh

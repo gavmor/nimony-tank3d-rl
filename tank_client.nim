@@ -1032,6 +1032,7 @@ type
     mode: ClientMode
     hostIp: string
     port: uint16
+    roomCode: string
     weightsPath: string
     shaderDir: string
     shotPath: string
@@ -1094,6 +1095,7 @@ proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
 proc parseValueArg(cfg: var ClientConfig; arg: string) =
   if arg.startsWith("--weights:"): cfg.weightsPath = arg.substr(10)
   elif arg.startsWith("--shaders:"): cfg.shaderDir = arg.substr(10)
+  elif arg.startsWith("--room:"): cfg.roomCode = arg.substr(7)
   elif arg.startsWith("--headless-shot:"): cfg.shotPath = arg.substr(16)
   elif arg.startsWith("--shot-on-phase:"): cfg.shotOnPhase = arg.substr(16)
   elif arg.startsWith("--record-rgba:"): cfg.recordPath = arg.substr(14)
@@ -1103,7 +1105,7 @@ proc parseValueArg(cfg: var ClientConfig; arg: string) =
 
 proc parseCliArgs(): ClientConfig =
   result = ClientConfig(
-    mode: cmVsAi, hostIp: "127.0.0.1", port: 17400'u16,
+    mode: cmVsAi, hostIp: "127.0.0.1", port: 17400'u16, roomCode: DefaultRoomCode,
     weightsPath: "assets/ppo_weights_h48.bin", shaderDir: "build/shaders",
     shotPath: "", shotOnPhase: "", recordPath: "", cdTicksOverride: 0,
     shotSteps: 240, maxFrames: 0, initCam: camChase
@@ -1124,6 +1126,7 @@ proc startNetLobby(cfg: ClientConfig; sched: ptr TickScheduler; session: ptr Net
                       elif cfg.recordPath.len > 0: 20'i32
                       elif cfg.headless: 3'i32
                       else: 30'i32
+  let roomToken = computeRoomToken(cfg.roomCode)
   if enet_initialize() != 0:
     echo "ERROR: enet_initialize failed"
     return false
@@ -1132,8 +1135,8 @@ proc startNetLobby(cfg: ClientConfig; sched: ptr TickScheduler; session: ptr Net
     let rawHost = enet_host_create(addr bindAddr, 2'u, 2'u, 0'u32, 0'u32)
     if rawHost == nil:
       echo "ERROR: enet_host_create failed"; enet_deinitialize(); return false
-    echo "ENet HOST listening on UDP port ", cfg.port, " — waiting for client (--join)..."
-    sched[].pending = delay(runHostLobby(sched, session, rawHost, 15_000'i32, 3'i32, cdTicksPerSec))
+    echo "ENet HOST listening on UDP port ", cfg.port, " (room='", cfg.roomCode, "', proto=v", NetProtoVersion, ")..."
+    sched[].pending = delay(runHostLobby(sched, session, rawHost, 15_000'i32, 3'i32, cdTicksPerSec, roomToken))
     stepScheduler(sched[])
     return true
   let rawHost = enet_host_create(nil, 1'u, 2'u, 0'u32, 0'u32)
@@ -1143,10 +1146,10 @@ proc startNetLobby(cfg: ClientConfig; sched: ptr TickScheduler; session: ptr Net
   var ip = cfg.hostIp
   discard enet_address_set_host(addr dstAddr, toCString(ip))
   dstAddr.port = cfg.port
-  let rawPeer = enet_host_connect(rawHost, addr dstAddr, 2'u, 0'u32)
+  let rawPeer = enet_host_connect(rawHost, addr dstAddr, 2'u, roomToken)
   if rawPeer == nil:
     echo "ERROR: enet_host_connect failed"; enet_host_destroy(rawHost); enet_deinitialize(); return false
-  echo "ENet JOIN connecting to ", cfg.hostIp, ":", cfg.port, "..."
+  echo "ENet JOIN connecting to ", cfg.hostIp, ":", cfg.port, " (room='", cfg.roomCode, "', proto=v", NetProtoVersion, ")..."
   sched[].pending = delay(runJoinLobby(sched, session, rawHost, rawPeer, 10_000'i32, 3'i32, cdTicksPerSec))
   stepScheduler(sched[])
   result = true
