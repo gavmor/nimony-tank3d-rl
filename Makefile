@@ -3,8 +3,10 @@ PYTHON ?= python3
 # Safe on the C backend because tank3d_core.nim sets {.passC: "-ffp-contract=off".}.
 # Do NOT pass --cpuPreset:x86-64-v3 to `nimony n` (see issue #1).
 C_PRESET ?= --cpuPreset:x86-64-v3
+# Optional custom SDL3 prefix (leave empty when libsdl3-dev is installed system-wide)
+SDL3_PREFIX ?= $(shell if pkg-config --exists sdl3 2>/dev/null; then pkg-config --variable=prefix sdl3; elif [ -d "$$HOME/sdl3" ]; then echo "$$HOME/sdl3"; fi)
 
-.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback play clean
+.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback shaders client client-shot client-net-test play clean
 
 all: lib
 
@@ -50,6 +52,47 @@ rollback:
 	@mkdir -p build
 	$(NIMONY) c --opt:speed $(C_PRESET) -o:build/enet_rollback enet_rollback.nim
 	./build/enet_rollback
+
+shaders:
+	@mkdir -p build/shaders
+	@if command -v glslc >/dev/null 2>&1; then \
+	  for s in terrain.vert terrain.frag mesh.vert mesh.frag; do \
+	    glslc shaders/$$s -o build/shaders/$$s.spv; \
+	  done; \
+	elif command -v glslangValidator >/dev/null 2>&1; then \
+	  for s in terrain.vert terrain.frag mesh.vert mesh.frag; do \
+	    glslangValidator -V shaders/$$s -o build/shaders/$$s.spv; \
+	  done; \
+	else \
+	  echo "Error: install glslc (shaderc) or glslangValidator (glslang-tools) to compile SPIR-V shaders" >&2; exit 1; \
+	fi
+	@ls -lh build/shaders/*.spv
+
+client: shaders
+	@mkdir -p build
+	@if [ -n "$(SDL3_PREFIX)" ]; then \
+	  CPATH="$(SDL3_PREFIX)/include:$$CPATH" \
+	  LIBRARY_PATH="$(SDL3_PREFIX)/lib:$$LIBRARY_PATH" \
+	  LD_RUN_PATH="$(SDL3_PREFIX)/lib" \
+	  $(NIMONY) c --opt:speed $(C_PRESET) -o:build/tank_client tank_client.nim; \
+	else \
+	  $(NIMONY) c --opt:speed $(C_PRESET) -o:build/tank_client tank_client.nim; \
+	fi
+	@ls -lh build/tank_client
+
+client-shot: client
+	SDL_VIDEODRIVER=offscreen ./build/tank_client --cam:overview --headless-shot:build/vulkan_overview.ppm --steps:300
+
+client-net-test: client
+	./build/tank_client --host 17425 --max-frames:240 > build/host.log 2>&1 & \
+	  PID_H=$$!; sleep 0.25; \
+	  ./build/tank_client --join 127.0.0.1 17425 --max-frames:240 > build/join.log 2>&1 & \
+	  PID_J=$$!; wait $$PID_H; wait $$PID_J; \
+	  echo "--- HOST ---"; cat build/host.log; \
+	  echo "--- JOIN ---"; cat build/join.log; \
+	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/host.log); \
+	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/join.log); \
+	  test -n "$$H1" && test "$$H1" = "$$H2" && echo "2-PEER BIT-EXACT VERIFIED: $$H1"
 
 play:
 	@echo "Open http://localhost:8080/play.html (or open play.html directly in any browser)"
