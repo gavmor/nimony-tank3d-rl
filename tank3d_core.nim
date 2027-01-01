@@ -184,62 +184,68 @@ func cellIdx*(ix, iz: int): int {.inline.} =
 
 # --- Terrain & Physics -----------------------------------------------------
 
+func mudPatch(x, z, cx, cz, rx, rz: float64): float64 {.inline.} =
+  let mx = (x - cx) / rx
+  let mz = (z - cz) / rz
+  exp(-(mx * mx + mz * mz))
+
+proc initCircuitCell(g: var SoilGrid; ix, iz: int; mudShiftX, mudShiftZ: float32) =
+  let z = float64(iz)
+  let x = float64(ix)
+  let ex = (x - 32.0) / 21.5
+  let ez = (z - 24.0) / 13.5
+  let r = sqrt(ex * ex + ez * ez)
+
+  var h = 2.0 + 0.35 * sin(x * 0.13) * cos(z * 0.15)
+  if r < 0.62:
+    let t = (0.62 - r) / 0.62
+    h += t * t * 3.8
+  elif r > 1.24:
+    let t = min((r - 1.24) / 0.45, 1.0)
+    h += t * t * 2.4
+
+  let trackBand = exp(-((r - 0.98) * (r - 0.98)) / 0.085)
+  let eastMud = mudPatch(x, z, 50.0 + float64(mudShiftX) * 0.4, 24.0 + float64(mudShiftZ), 7.5, 8.5)
+  let westMud = mudPatch(x, z, 13.5 - float64(mudShiftX) * 0.4, 24.0 - float64(mudShiftZ), 7.5, 8.5)
+  let southMud = mudPatch(x, z, 32.0 + float64(mudShiftX), 34.5, 13.0, 4.5)
+
+  h -= 0.55 * (eastMud + westMud) + 0.40 * southMud
+  var soft = 0.28 + 0.44 * trackBand + 0.24 * eastMud + 0.24 * westMud + 0.20 * southMud
+  if soft > 0.95: soft = 0.95
+
+  let idx = cellIdx(ix, iz)
+  g.height[idx] = float32(h)
+  g.baseHeight[idx] = float32(h)
+  g.softness[idx] = float32(soft)
+  g.rutDepth[idx] = 0.0'f32
+
+proc stampDomainRandRuts(g: var SoilGrid; rng: var uint64) =
+  for rIdx in 0 ..< 3:
+    let ang = float64(rand01(rng)) * 2.0 * PI
+    let rad = 0.86 + float64(rand01(rng)) * 0.26
+    let rx = int(32.0 + cos(ang) * 21.5 * rad)
+    let rz = int(24.0 + sin(ang) * 13.5 * rad)
+    for dz in -1 .. 1:
+      for dx in -2 .. 2:
+        let ix = rx + dx
+        let iz = rz + dz
+        if ix >= 3 and ix < GridW - 3 and iz >= 3 and iz < GridD - 3:
+          let idx = cellIdx(ix, iz)
+          let cut = 0.45'f32 * (1.0'f32 - float32(abs(dz)) * 0.35'f32)
+          g.height[idx] -= cut
+          g.rutDepth[idx] += cut
+
 proc initCircuit*(g: var SoilGrid; rng: var uint64; domainRand: int32) =
   let mudShiftX = if domainRand != 0: (rand01(rng) - 0.5'f32) * 8.0'f32 else: 0.0'f32
   let mudShiftZ = if domainRand != 0: (rand01(rng) - 0.5'f32) * 6.0'f32 else: 0.0'f32
-
   for iz in 0 ..< GridD:
-    let z = float64(iz)
     for ix in 0 ..< GridW:
-      let x = float64(ix)
-      let ex = (x - 32.0) / 21.5
-      let ez = (z - 24.0) / 13.5
-      let r = sqrt(ex * ex + ez * ez)
-
-      var h = 2.0 + 0.35 * sin(x * 0.13) * cos(z * 0.15)
-      if r < 0.62:
-        let t = (0.62 - r) / 0.62
-        h += t * t * 3.8
-      elif r > 1.24:
-        let t = min((r - 1.24) / 0.45, 1.0)
-        h += t * t * 2.4
-
-      let trackBand = exp(-((r - 0.98) * (r - 0.98)) / 0.085)
-      let emx = (x - (50.0 + float64(mudShiftX) * 0.4)) / 7.5
-      let emz = (z - (24.0 + float64(mudShiftZ))) / 8.5
-      let eastMud = exp(-(emx * emx + emz * emz))
-      let wmx = (x - (13.5 - float64(mudShiftX) * 0.4)) / 7.5
-      let wmz = (z - (24.0 - float64(mudShiftZ))) / 8.5
-      let westMud = exp(-(wmx * wmx + wmz * wmz))
-      let smx = (x - (32.0 + float64(mudShiftX))) / 13.0
-      let smz = (z - 34.5) / 4.5
-      let southMud = exp(-(smx * smx + smz * smz))
-
-      h -= 0.55 * (eastMud + westMud) + 0.40 * southMud
-      var soft = 0.28 + 0.44 * trackBand + 0.24 * eastMud + 0.24 * westMud + 0.20 * southMud
-      if soft > 0.95: soft = 0.95
-
-      let idx = cellIdx(ix, iz)
-      g.height[idx] = float32(h)
-      g.baseHeight[idx] = float32(h)
-      g.softness[idx] = float32(soft)
-      g.rutDepth[idx] = 0.0'f32
-
+      initCircuitCell(g, ix, iz, mudShiftX, mudShiftZ)
   if domainRand != 0:
-    for rIdx in 0 ..< 3:
-      let ang = float64(rand01(rng)) * 2.0 * PI
-      let rad = 0.86 + float64(rand01(rng)) * 0.26
-      let rx = int(32.0 + cos(ang) * 21.5 * rad)
-      let rz = int(24.0 + sin(ang) * 13.5 * rad)
-      for dz in -1 .. 1:
-        for dx in -2 .. 2:
-          let ix = rx + dx
-          let iz = rz + dz
-          if ix >= 3 and ix < GridW - 3 and iz >= 3 and iz < GridD - 3:
-            let idx = cellIdx(ix, iz)
-            let cut = 0.45'f32 * (1.0'f32 - float32(abs(dz)) * 0.35'f32)
-            g.height[idx] -= cut
-            g.rutDepth[idx] += cut
+    stampDomainRandRuts(g, rng)
+
+func bilerp4(v00, v10, v01, v11, fx, fz: float32): float32 {.inline.} =
+  (v00 + (v10 - v00) * fx) * (1.0'f32 - fz) + (v01 + (v11 - v01) * fx) * fz
 
 proc sampleSoil*(g: SoilGrid; wx, wz: float32;
                  hOut, softOut, rutOut: var float32; nOut: var Vec3) =
@@ -259,19 +265,9 @@ proc sampleSoil*(g: SoilGrid; wx, wz: float32;
   let h10 = g.height[i10]
   let h01 = g.height[i01]
   let h11 = g.height[i11]
-  hOut = (h00 + (h10 - h00) * fx) * (1.0'f32 - fz) + (h01 + (h11 - h01) * fx) * fz
-
-  let s00 = g.softness[i00]
-  let s10 = g.softness[i10]
-  let s01 = g.softness[i01]
-  let s11 = g.softness[i11]
-  softOut = (s00 + (s10 - s00) * fx) * (1.0'f32 - fz) + (s01 + (s11 - s01) * fx) * fz
-
-  let r00 = g.rutDepth[i00]
-  let r10 = g.rutDepth[i10]
-  let r01 = g.rutDepth[i01]
-  let r11 = g.rutDepth[i11]
-  rutOut = (r00 + (r10 - r00) * fx) * (1.0'f32 - fz) + (r01 + (r11 - r01) * fx) * fz
+  hOut = bilerp4(h00, h10, h01, h11, fx, fz)
+  softOut = bilerp4(g.softness[i00], g.softness[i10], g.softness[i01], g.softness[i11], fx, fz)
+  rutOut = bilerp4(g.rutDepth[i00], g.rutDepth[i10], g.rutDepth[i01], g.rutDepth[i11], fx, fz)
 
   let dhdx = ((h10 - h00) * (1.0'f32 - fz) + (h11 - h01) * fz) / CellSize
   let dhdz = ((h01 - h00) * (1.0'f32 - fx) + (h11 - h10) * fx) / CellSize
@@ -293,23 +289,23 @@ proc sampleSoilObs*(g: SoilGrid; wx, wz: float32;
   let i01 = cellIdx(ix, iz + 1)
   let i11 = cellIdx(ix + 1, iz + 1)
 
-  let h00 = g.height[i00]
-  let h10 = g.height[i10]
-  let h01 = g.height[i01]
-  let h11 = g.height[i11]
-  hOut = (h00 + (h10 - h00) * fx) * (1.0'f32 - fz) + (h01 + (h11 - h01) * fx) * fz
+  hOut = bilerp4(g.height[i00], g.height[i10], g.height[i01], g.height[i11], fx, fz)
+  softOut = bilerp4(g.softness[i00], g.softness[i10], g.softness[i01], g.softness[i11], fx, fz)
+  rutOut = bilerp4(g.rutDepth[i00], g.rutDepth[i10], g.rutDepth[i01], g.rutDepth[i11], fx, fz)
 
-  let s00 = g.softness[i00]
-  let s10 = g.softness[i10]
-  let s01 = g.softness[i01]
-  let s11 = g.softness[i11]
-  softOut = (s00 + (s10 - s00) * fx) * (1.0'f32 - fz) + (s01 + (s11 - s01) * fx) * fz
+func inRutBounds(ix, iz: int): bool {.inline.} =
+  ix >= 2 and ix < GridW - 2 and iz >= 2 and iz < GridD - 2
 
-  let r00 = g.rutDepth[i00]
-  let r10 = g.rutDepth[i10]
-  let r01 = g.rutDepth[i01]
-  let r11 = g.rutDepth[i11]
-  rutOut = (r00 + (r10 - r00) * fx) * (1.0'f32 - fz) + (r01 + (r11 - r01) * fx) * fz
+proc depositRutBerm(g: var SoilGrid; ix, iz: int;
+                    sideDirX, sideDirZ, berm: float32) {.inline.} =
+  let sx = if sideDirX > 0.35'f32: 1 elif sideDirX < -0.35'f32: -1 else: 0
+  let sz = if sideDirZ > 0.35'f32: 1 elif sideDirZ < -0.35'f32: -1 else: 0
+  if sx != 0 or sz != 0:
+    g.height[cellIdx(ix + sx, iz + sz)] += berm
+    g.height[cellIdx(ix - sx, iz - sz)] += berm
+  else:
+    g.height[cellIdx(ix, iz + 1)] += berm
+    g.height[cellIdx(ix, iz - 1)] += berm
 
 proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
                         loadN, slipSpeed, soft: float32;
@@ -318,7 +314,7 @@ proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
                         sp: SoilParams = DefaultSoilParams) =
   let ix = int(wx / CellSize + 0.5'f32)
   let iz = int(wz / CellSize + 0.5'f32)
-  if ix < 2 or ix >= GridW - 2 or iz < 2 or iz >= GridD - 2:
+  if not inRutBounds(ix, iz):
     return
 
   let idx = cellIdx(ix, iz)
@@ -342,93 +338,73 @@ proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
   if g.rutDepth[idx] > maxRut:
     maxRut = g.rutDepth[idx]
 
-  let sx = if sideDirX > 0.35'f32: 1 elif sideDirX < -0.35'f32: -1 else: 0
-  let sz = if sideDirZ > 0.35'f32: 1 elif sideDirZ < -0.35'f32: -1 else: 0
-  let berm = delta * sp.bermRatio
-  if sx != 0 or sz != 0:
-    g.height[cellIdx(ix + sx, iz + sz)] += berm
-    g.height[cellIdx(ix - sx, iz - sz)] += berm
-  else:
-    g.height[cellIdx(ix, iz + 1)] += berm
-    g.height[cellIdx(ix, iz - 1)] += berm
+  depositRutBerm(g, ix, iz, sideDirX, sideDirZ, delta * sp.bermRatio)
 
   if g.softness[idx] > 0.45'f32:
     g.softness[idx] = min(0.98'f32, g.softness[idx] + delta * sp.thixotropy)
 
-proc stepTank3D*(g: var SoilGrid; t: var Tank3D;
-                 leftCmd, rightCmd: float32;
-                 carvedTotal: var float32; maxRut: var float32;
-                 sp: SoilParams = DefaultSoilParams) =
-  const
-    Mass = 4200.0'f32
-    InvMass = 1.0'f32 / Mass
-    InvIx = 1.0'f32 / 3800.0'f32
-    InvIy = 1.0'f32 / 7400.0'f32
-    InvIz = 1.0'f32 / 6400.0'f32
-    Gravity = 9.81'f32
-    MaxTrackSpeed = 14.5'f32
+proc computeContactFrame(fwd, gN: Vec3; tFwd, tLat: var Vec3) {.inline.} =
+  tFwd = fwd - gN * dot(fwd, gN)
+  let tfL = float32(sqrt(float64(lenSq(tFwd))))
+  if tfL > 1e-4'f32: tFwd = tFwd * (1.0'f32 / tfL) else: tFwd = v3(1.0'f32, 0.0'f32, 0.0'f32)
+  tLat = cross(gN, tFwd)
+  let tlL = float32(sqrt(float64(lenSq(tLat))))
+  if tlL > 1e-4'f32: tLat = tLat * (1.0'f32 / tlL) else: tLat = v3(0.0'f32, 0.0'f32, 1.0'f32)
 
-  let targetL = clampF(leftCmd, -1.0'f32, 1.0'f32) * MaxTrackSpeed
-  let targetR = clampF(rightCmd, -1.0'f32, 1.0'f32) * MaxTrackSpeed
-  t.leftSpin = t.leftSpin * 0.72'f32 + targetL * 0.28'f32
-  t.rightSpin = t.rightSpin * 0.72'f32 + targetR * 0.28'f32
+proc computeWheelForce(wVel, gN, fwd: Vec3; comp, soft, rut, desiredV: float32;
+                       sp: SoilParams; fNormOut, slipOut: var float32): Vec3 =
+  let clampedComp = clampF(comp, 0.0'f32, SuspRestLen + 0.55'f32)
+  let vNorm = dot(wVel, gN)
+  let soilStiff = 26000.0'f32 * (1.0'f32 - 0.48'f32 * soft)
+  let soilDamp = 3200.0'f32 * (1.0'f32 + 0.50'f32 * soft)
+  var fNorm = clampedComp * soilStiff - vNorm * soilDamp
+  if fNorm < 0.0'f32: fNorm = 0.0'f32
+  fNormOut = fNorm
 
-  let fwd = rotVec(t.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
-  let right = rotVec(t.q, v3(0.0'f32, 0.0'f32, 1.0'f32))
+  var tFwd = v3(0.0'f32, 0.0'f32, 0.0'f32)
+  var tLat = v3(0.0'f32, 0.0'f32, 0.0'f32)
+  computeContactFrame(fwd, gN, tFwd, tLat)
 
-  var force = v3(0.0'f32, -Mass * Gravity, 0.0'f32)
-  var torque = v3(0.0'f32, 0.0'f32, 0.0'f32)
-  var rutAccum = 0.0'f32
+  let vLong = dot(wVel, tFwd)
+  let vSide = dot(wVel, tLat)
+  let slip = desiredV - vLong
+  slipOut = slip
 
-  for wi in 0 ..< 6:
-    let localW = v3(WheelX[wi], WheelRestY, WheelZ[wi])
-    let rWorld = rotVec(t.q, localW)
-    let wPos = t.pos + rWorld
-    let wVel = t.vel + cross(t.angVel, rWorld)
+  let rutFactor = clampF(rut * 1.15'f32, 0.0'f32, 1.0'f32)
+  let muLong = max(0.18'f32, 1.02'f32 - 0.52'f32 * soft - 0.34'f32 * rutFactor)
+  let muLat = max(0.30'f32, 1.15'f32 - 0.45'f32 * soft)
+  let maxTract = fNorm * muLong
+  let fDrive = clampF(slip * 2300.0'f32 * (1.0'f32 - 0.45'f32 * soft - 0.35'f32 * rutFactor), -maxTract, maxTract)
+  let fLat = clampF(-vSide * 2500.0'f32, -fNorm * muLat, fNorm * muLat)
+  let mudDrag = -vLong * (soft * soft * 950.0'f32 + rutFactor * rutFactor * 1850.0'f32) * sp.mudDragScale
 
-    var gH, soft, rut = 0.0'f32
-    var gN = v3(0.0'f32, 1.0'f32, 0.0'f32)
-    sampleSoil(g, wPos.x, wPos.z, gH, soft, rut, gN)
+  result = gN * fNorm + tFwd * (fDrive + mudDrag) + tLat * fLat
 
-    let comp = gH - (wPos.y - WheelRadius)
-    if comp > 0.0'f32:
-      let clampedComp = clampF(comp, 0.0'f32, SuspRestLen + 0.55'f32)
-      let vNorm = dot(wVel, gN)
-      let soilStiff = 26000.0'f32 * (1.0'f32 - 0.48'f32 * soft)
-      let soilDamp = 3200.0'f32 * (1.0'f32 + 0.50'f32 * soft)
-      var fNorm = clampedComp * soilStiff - vNorm * soilDamp
-      if fNorm < 0.0'f32: fNorm = 0.0'f32
+proc stepWheelContact(g: var SoilGrid; t: Tank3D; wi: int;
+                      fwd, right: Vec3; force, torque: var Vec3;
+                      rutAccum, carvedTotal, maxRut: var float32;
+                      sp: SoilParams) =
+  let localW = v3(WheelX[wi], WheelRestY, WheelZ[wi])
+  let rWorld = rotVec(t.q, localW)
+  let wPos = t.pos + rWorld
+  let wVel = t.vel + cross(t.angVel, rWorld)
 
-      var tFwd = fwd - gN * dot(fwd, gN)
-      let tfL = float32(sqrt(float64(lenSq(tFwd))))
-      if tfL > 1e-4'f32: tFwd = tFwd * (1.0'f32 / tfL) else: tFwd = v3(1.0'f32, 0.0'f32, 0.0'f32)
-      var tLat = cross(gN, tFwd)
-      let tlL = float32(sqrt(float64(lenSq(tLat))))
-      if tlL > 1e-4'f32: tLat = tLat * (1.0'f32 / tlL) else: tLat = v3(0.0'f32, 0.0'f32, 1.0'f32)
+  var gH, soft, rut = 0.0'f32
+  var gN = v3(0.0'f32, 1.0'f32, 0.0'f32)
+  sampleSoil(g, wPos.x, wPos.z, gH, soft, rut, gN)
 
-      let vLong = dot(wVel, tFwd)
-      let vSide = dot(wVel, tLat)
-      let desiredV = if wi < 3: t.leftSpin else: t.rightSpin
-      let slip = desiredV - vLong
+  let comp = gH - (wPos.y - WheelRadius)
+  if comp > 0.0'f32:
+    let desiredV = if wi < 3: t.leftSpin else: t.rightSpin
+    var fNorm, slip = 0.0'f32
+    let wf = computeWheelForce(wVel, gN, fwd, comp, soft, rut, desiredV, sp, fNorm, slip)
+    force = force + wf
+    torque = torque + cross(rWorld, wf)
+    carveMultiPassRut(g, wPos.x, wPos.z, fNorm, abs(slip), soft, right.x, right.z, carvedTotal, maxRut, sp)
+    rutAccum += rut
 
-      let rutFactor = clampF(rut * 1.15'f32, 0.0'f32, 1.0'f32)
-      let muLong = max(0.18'f32, 1.02'f32 - 0.52'f32 * soft - 0.34'f32 * rutFactor)
-      let muLat = max(0.30'f32, 1.15'f32 - 0.45'f32 * soft)
-      let maxTract = fNorm * muLong
-      let fDrive = clampF(slip * 2300.0'f32 * (1.0'f32 - 0.45'f32 * soft - 0.35'f32 * rutFactor), -maxTract, maxTract)
-      let fLat = clampF(-vSide * 2500.0'f32, -fNorm * muLat, fNorm * muLat)
-
-      let mudDrag = -vLong * (soft * soft * 950.0'f32 + rutFactor * rutFactor * 1850.0'f32) * sp.mudDragScale
-
-      let wf = gN * fNorm + tFwd * (fDrive + mudDrag) + tLat * fLat
-      force = force + wf
-      torque = torque + cross(rWorld, wf)
-
-      carveMultiPassRut(g, wPos.x, wPos.z, fNorm, abs(slip), soft, right.x, right.z, carvedTotal, maxRut, sp)
-      rutAccum += rut
-
-  t.avgRutUnder = rutAccum / 6.0'f32
-
+proc applyBellyContact(g: SoilGrid; t: var Tank3D;
+                       force, torque: var Vec3; sp: SoilParams) =
   var hullH, hullSoft, hullRut = 0.0'f32
   var hullN = v3(0.0'f32, 1.0'f32, 0.0'f32)
   sampleSoil(g, t.pos.x, t.pos.z, hullH, hullSoft, hullRut, hullN)
@@ -444,15 +420,22 @@ proc stepTank3D*(g: var SoilGrid; t: var Tank3D;
   else:
     t.bellyDrag = 0.0'f32
 
-  force = force - t.vel * 150.0'f32
-  torque = torque - t.angVel * 920.0'f32
+proc integrateTankBody(t: var Tank3D; force, torque: Vec3) =
+  const
+    InvMass = 1.0'f32 / 4200.0'f32
+    InvIx = 1.0'f32 / 3800.0'f32
+    InvIy = 1.0'f32 / 7400.0'f32
+    InvIz = 1.0'f32 / 6400.0'f32
 
-  t.vel = t.vel + force * (InvMass * Dt)
+  let dampedF = force - t.vel * 150.0'f32
+  let dampedT = torque - t.angVel * 920.0'f32
+
+  t.vel = t.vel + dampedF * (InvMass * Dt)
   let spd2 = lenSq(t.vel)
   if spd2 > 256.0'f32:
     t.vel = t.vel * (16.0'f32 / float32(sqrt(float64(spd2))))
 
-  let localTau = rotVecInv(t.q, torque)
+  let localTau = rotVecInv(t.q, dampedT)
   let localAlpha = v3(localTau.x * InvIx, localTau.y * InvIy, localTau.z * InvIz)
   let worldAlpha = rotVec(t.q, localAlpha)
   t.angVel = t.angVel + worldAlpha * Dt
@@ -470,38 +453,44 @@ proc stepTank3D*(g: var SoilGrid; t: var Tank3D;
   if newUp.y < 0.25'f32:
     t.flipped = true
 
-proc buildObsArray*(e: EnvSlot): array[ObsDim, float32] =
-  result = default(array[ObsDim, float32])
-  let fwd = rotVec(e.tank.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
-  let up = rotVec(e.tank.q, v3(0.0'f32, 1.0'f32, 0.0'f32))
-  let right = rotVec(e.tank.q, v3(0.0'f32, 0.0'f32, 1.0'f32))
+proc stepTank3D*(g: var SoilGrid; t: var Tank3D;
+                 leftCmd, rightCmd: float32;
+                 carvedTotal: var float32; maxRut: var float32;
+                 sp: SoilParams = DefaultSoilParams) =
+  const
+    Mass = 4200.0'f32
+    Gravity = 9.81'f32
+    MaxTrackSpeed = 14.5'f32
 
-  let cp0 = int(e.gateIdx) mod NumCps
-  let cp1 = (int(e.gateIdx) + 1) mod NumCps
-  let gx0 = Checkpoints[cp0][0] - e.tank.pos.x
-  let gz0 = Checkpoints[cp0][1] - e.tank.pos.z
-  let d0 = float32(sqrt(float64(gx0 * gx0 + gz0 * gz0)))
-  let inv0 = if d0 > 1e-4'f32: 1.0'f32 / d0 else: 0.0'f32
-  let dir0 = v3(gx0 * inv0, 0.0'f32, gz0 * inv0)
+  let targetL = clampF(leftCmd, -1.0'f32, 1.0'f32) * MaxTrackSpeed
+  let targetR = clampF(rightCmd, -1.0'f32, 1.0'f32) * MaxTrackSpeed
+  t.leftSpin = t.leftSpin * 0.72'f32 + targetL * 0.28'f32
+  t.rightSpin = t.rightSpin * 0.72'f32 + targetR * 0.28'f32
 
-  let gx1 = Checkpoints[cp1][0] - e.tank.pos.x
-  let gz1 = Checkpoints[cp1][1] - e.tank.pos.z
-  let d1 = float32(sqrt(float64(gx1 * gx1 + gz1 * gz1)))
-  let inv1 = if d1 > 1e-4'f32: 1.0'f32 / d1 else: 0.0'f32
-  let dir1 = v3(gx1 * inv1, 0.0'f32, gz1 * inv1)
+  let fwd = rotVec(t.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
+  let right = rotVec(t.q, v3(0.0'f32, 0.0'f32, 1.0'f32))
 
-  result[0] = clampF(dot(e.tank.vel, fwd) / 11.0'f32, -2.0'f32, 2.0'f32)
-  result[1] = clampF(dot(e.tank.vel, right) / 6.0'f32, -2.0'f32, 2.0'f32)
-  result[2] = clampF(dot(e.tank.vel, up) / 6.0'f32, -2.0'f32, 2.0'f32)
-  result[3] = fwd.y
-  result[4] = right.y
-  result[5] = clampF(dot(e.tank.angVel, up) / 2.2'f32, -2.0'f32, 2.0'f32)
-  result[6] = dot(dir0, fwd)
-  result[7] = dot(dir0, right)
-  result[8] = clampF(d0 / 35.0'f32, 0.0'f32, 1.5'f32)
-  result[9] = dot(dir1, fwd)
-  result[10] = dot(dir1, right)
+  var force = v3(0.0'f32, -Mass * Gravity, 0.0'f32)
+  var torque = v3(0.0'f32, 0.0'f32, 0.0'f32)
+  var rutAccum = 0.0'f32
 
+  for wi in 0 ..< 6:
+    stepWheelContact(g, t, wi, fwd, right, force, torque, rutAccum, carvedTotal, maxRut, sp)
+
+  t.avgRutUnder = rutAccum / 6.0'f32
+  applyBellyContact(g, t, force, torque, sp)
+  integrateTankBody(t, force, torque)
+
+proc checkpointDirDist(pos: Vec3; gateIdx: int;
+                       dirOut: var Vec3; distOut: var float32) {.inline.} =
+  let cp = gateIdx mod NumCps
+  let gx = Checkpoints[cp][0] - pos.x
+  let gz = Checkpoints[cp][1] - pos.z
+  distOut = float32(sqrt(float64(gx * gx + gz * gz)))
+  let inv = if distOut > 1e-4'f32: 1.0'f32 / distOut else: 0.0'f32
+  dirOut = v3(gx * inv, 0.0'f32, gz * inv)
+
+proc fillSoilLookaheadObs(e: EnvSlot; fwd: Vec3; obs: var array[ObsDim, float32]) =
   var hfx = fwd.x
   var hfz = fwd.z
   let hfl = float32(sqrt(float64(hfx * hfx + hfz * hfz)))
@@ -523,15 +512,46 @@ proc buildObsArray*(e: EnvSlot): array[ObsDim, float32] =
     let px1 = e.tank.pos.x + hfx * 6.5'f32 + hrx * latOffs[j]
     let pz1 = e.tank.pos.z + hfz * 6.5'f32 + hrz * latOffs[j]
     sampleSoilObs(e.grid, px1, pz1, sh, ss, sr)
-    result[11 + j] = ss
-    result[14 + j] = clampF(sr * 1.6'f32, 0.0'f32, 2.0'f32)
+    obs[11 + j] = ss
+    obs[14 + j] = clampF(sr * 1.6'f32, 0.0'f32, 2.0'f32)
 
     let px2 = e.tank.pos.x + hfx * 11.5'f32 + hrx * (latOffs[j] * 1.35'f32)
     let pz2 = e.tank.pos.z + hfz * 11.5'f32 + hrz * (latOffs[j] * 1.35'f32)
     sampleSoilObs(e.grid, px2, pz2, sh, ss, sr)
-    result[17 + j] = clampF((sh - baseH) * 0.45'f32, -2.0'f32, 2.0'f32)
+    obs[17 + j] = clampF((sh - baseH) * 0.45'f32, -2.0'f32, 2.0'f32)
 
+proc buildObsArray*(e: EnvSlot): array[ObsDim, float32] =
+  result = default(array[ObsDim, float32])
+  let fwd = rotVec(e.tank.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
+  let up = rotVec(e.tank.q, v3(0.0'f32, 1.0'f32, 0.0'f32))
+  let right = rotVec(e.tank.q, v3(0.0'f32, 0.0'f32, 1.0'f32))
+
+  var dir0 = v3(0.0'f32, 0.0'f32, 0.0'f32)
+  var dir1 = v3(0.0'f32, 0.0'f32, 0.0'f32)
+  var d0, d1 = 0.0'f32
+  checkpointDirDist(e.tank.pos, int(e.gateIdx), dir0, d0)
+  checkpointDirDist(e.tank.pos, int(e.gateIdx) + 1, dir1, d1)
+
+  result[0] = clampF(dot(e.tank.vel, fwd) / 11.0'f32, -2.0'f32, 2.0'f32)
+  result[1] = clampF(dot(e.tank.vel, right) / 6.0'f32, -2.0'f32, 2.0'f32)
+  result[2] = clampF(dot(e.tank.vel, up) / 6.0'f32, -2.0'f32, 2.0'f32)
+  result[3] = fwd.y
+  result[4] = right.y
+  result[5] = clampF(dot(e.tank.angVel, up) / 2.2'f32, -2.0'f32, 2.0'f32)
+  result[6] = dot(dir0, fwd)
+  result[7] = dot(dir0, right)
+  result[8] = clampF(d0 / 35.0'f32, 0.0'f32, 1.5'f32)
+  result[9] = dot(dir1, fwd)
+  result[10] = dot(dir1, right)
+
+  fillSoilLookaheadObs(e, fwd, result)
   result[20] = clampF(e.tank.bellyDrag * 2.0'f32, 0.0'f32, 2.0'f32)
+
+func distToCheckpoint(pos: Vec3; gateIdx: int32): float32 {.inline.} =
+  let cp = int(gateIdx) mod NumCps
+  let dx = Checkpoints[cp][0] - pos.x
+  let dz = Checkpoints[cp][1] - pos.z
+  float32(sqrt(float64(dx * dx + dz * dz)))
 
 proc resetSlot*(e: var EnvSlot) =
   initCircuit(e.grid, e.rng, e.domainRand)
@@ -557,9 +577,7 @@ proc resetSlot*(e: var EnvSlot) =
   )
   e.gateIdx = 0'i32
   e.stepCount = 0'i32
-  let dx = Checkpoints[0][0] - sx
-  let dz = Checkpoints[0][1] - sz
-  e.prevDist = float32(sqrt(float64(dx * dx + dz * dz)))
+  e.prevDist = distToCheckpoint(e.tank.pos, 0'i32)
   e.epReturn = 0.0'f32
   e.carvedTotal = 0.0'f32
   e.maxRut = 0.0'f32
@@ -568,11 +586,7 @@ proc stepSlot*(e: var EnvSlot; lCmd, rCmd: float32): StepOutcome =
   stepTank3D(e.grid, e.tank, lCmd, rCmd, e.carvedTotal, e.maxRut)
   e.stepCount += 1'i32
 
-  let cp = int(e.gateIdx) mod NumCps
-  let dx = Checkpoints[cp][0] - e.tank.pos.x
-  let dz = Checkpoints[cp][1] - e.tank.pos.z
-  let dist = float32(sqrt(float64(dx * dx + dz * dz)))
-
+  let dist = distToCheckpoint(e.tank.pos, e.gateIdx)
   var rew = (e.prevDist - dist) * 3.2'f32
   e.prevDist = dist
 
@@ -589,10 +603,7 @@ proc stepSlot*(e: var EnvSlot; lCmd, rCmd: float32): StepOutcome =
       done = true
       finished = true
     else:
-      let ncp = int(e.gateIdx) mod NumCps
-      let ndx = Checkpoints[ncp][0] - e.tank.pos.x
-      let ndz = Checkpoints[ncp][1] - e.tank.pos.z
-      e.prevDist = float32(sqrt(float64(ndx * ndx + ndz * ndz)))
+      e.prevDist = distToCheckpoint(e.tank.pos, e.gateIdx)
 
   if e.tank.flipped:
     rew -= 150.0'f32
@@ -603,13 +614,9 @@ proc stepSlot*(e: var EnvSlot; lCmd, rCmd: float32): StepOutcome =
 
   e.epReturn += rew
   result = StepOutcome(
-    reward: rew,
-    done: done,
-    finished: finished,
-    epReturn: e.epReturn,
-    gatesCleared: e.gateIdx,
-    maxRut: e.maxRut,
-    epSteps: e.stepCount
+    reward: rew, done: done, finished: finished,
+    epReturn: e.epReturn, gatesCleared: e.gateIdx,
+    maxRut: e.maxRut, epSteps: e.stepCount
   )
   if done:
     resetSlot(e)
