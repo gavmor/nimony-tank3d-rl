@@ -130,6 +130,6 @@ EOF
 expect_compile_error "move_only_gamepad" "'=dup' is not available for type <GamepadHandle>" "$TMP_DIR/t7_gamepad_copy.nim"
 
 # 8. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
-"$PYTHON_BIN" "$REPO_ROOT/scripts/check_flmm.py" --repo "$REPO_ROOT" --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
+"$PYTHON_BIN" "$REPO_NIM/scripts/check_flmm.py" --repo "$REPO_NIM" --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
 
 echo "ALL 7 COMPILE-TIME INVARIANT PROOFS + 5/5 FLMM GATE PASSED!"

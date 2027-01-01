@@ -282,18 +282,18 @@ jobs:
       - name: Install Nimony 6.0.0 (Windows amd64)
         if: steps.cache-nimony.outputs.cache-hit != 'true'
         run: |
-          mkdir -p /c/nimony
-          curl -fsSL "${NIMONY_BASE_URL}/nimony-${NIMONY_VER}-windows_amd64.zip" -o /tmp/nimony.zip
+          mkdir -p /c/nimony /c/nimony-tmp
+          curl -fsSL "${NIMONY_BASE_URL}/nimony-${NIMONY_VER}-windows_amd64.zip" -o /c/nimony-tmp/nimony.zip
           python3 -c "
           import os, shutil, zipfile
-          with zipfile.ZipFile('/tmp/nimony.zip') as zf:
-              zf.extractall('/tmp/nimony-unpack')
-          entries = os.listdir('/tmp/nimony-unpack')
-          src = os.path.join('/tmp/nimony-unpack', entries[0]) if len(entries) == 1 and os.path.isdir(os.path.join('/tmp/nimony-unpack', entries[0])) else '/tmp/nimony-unpack'
+          with zipfile.ZipFile('C:/nimony-tmp/nimony.zip') as zf:
+              zf.extractall('C:/nimony-tmp/unpack')
+          entries = os.listdir('C:/nimony-tmp/unpack')
+          src = os.path.join('C:/nimony-tmp/unpack', entries[0]) if len(entries) == 1 and os.path.isdir(os.path.join('C:/nimony-tmp/unpack', entries[0])) else 'C:/nimony-tmp/unpack'
           for name in os.listdir(src):
               shutil.move(os.path.join(src, name), os.path.join('C:/nimony', name))
           "
-          rm -rf /tmp/nimony.zip /tmp/nimony-unpack
+          rm -rf /c/nimony-tmp
 
       - name: Cache ImGui + miniaudio + cgltf + ENet static libs (Windows)
         id: cache-deps
@@ -321,8 +321,9 @@ jobs:
           DXC_FOUND="$(find '/c/Program Files (x86)/Windows Kits/10/bin' -path '*/x64/dxc.exe' 2>/dev/null | sort -V | tail -n 1 || true)"
           DXC="$DXC_FOUND" ./scripts/compile_shaders.sh
           mkdir -p build
-          export CPATH="C:/msys64/ucrt64/include;C:/deps/include"
-          export LIBRARY_PATH="C:/msys64/ucrt64/lib;C:/deps/lib"
+          UCRT_WIN="$(cygpath -m /ucrt64)"
+          export CPATH="${UCRT_WIN}/include;C:/deps/include"
+          export LIBRARY_PATH="${UCRT_WIN}/lib;C:/deps/lib"
           nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/enet_rollback.exe enet_rollback.nim
           nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/tank_client.exe tank_client.nim
           nimony c --opt:speed --cpuPreset:x86-64-v3 -d:hud -o:build/tank_client_hud.exe tank_client.nim

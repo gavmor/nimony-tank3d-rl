@@ -16,6 +16,12 @@ CGLTF_VER="1.15"
 
 if [[ "$UNAME_S" == MINGW* || "$UNAME_S" == MSYS* ]]; then
   SDL3_PREFIX="${SDL3_PREFIX:-/ucrt64}"
+  if command -v cygpath >/dev/null 2>&1; then
+    REPO_ROOT="$(cygpath -m "$REPO_ROOT")"
+    SDL3_PREFIX="$(cygpath -m "$SDL3_PREFIX")"
+    DEPS_DIR="$(cygpath -m "${DEPS_DIR:-$HOME/deps}")"
+    WORK_DIR="$(cygpath -m "${WORK_DIR:-/tmp/tank3d-deps-build}")"
+  fi
 else
   SDL3_PREFIX="${SDL3_PREFIX:-$HOME/sdl3}"
 fi

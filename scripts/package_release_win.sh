@@ -49,6 +49,8 @@ done
 
 ZIP_PATH="$DIST_DIR/${PKG_NAME}.zip"
 PYTHON_BIN="$(command -v python3 || command -v python)"
+DIST_PY="$(cygpath -m "$DIST_DIR" 2>/dev/null || printf '%s' "$DIST_DIR")"
+ZIP_PY="$(cygpath -m "$ZIP_PATH" 2>/dev/null || printf '%s' "$ZIP_PATH")"
 "$PYTHON_BIN" -c "
 import os, sys, zipfile
 dist_dir, pkg_name, out_zip = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -59,7 +61,7 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
             full = os.path.join(dirpath, fn)
             arc = os.path.relpath(full, dist_dir)
             zf.write(full, arc)
-" "$DIST_DIR" "$PKG_NAME" "$ZIP_PATH"
+" "$DIST_PY" "$PKG_NAME" "$ZIP_PY"
 
 (cd "$DIST_DIR" && sha256sum "$(basename "$ZIP_PATH")" > "${PKG_NAME}.zip.sha256")
 
