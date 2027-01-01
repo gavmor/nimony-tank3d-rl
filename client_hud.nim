@@ -1,9 +1,14 @@
-# Client HUD Types + Compile-Time Strippable Dear ImGui UI (#7 Soil Sandbox, #2 Main Menu & Match Loop)
+# Client HUD Types + Compile-Time Strippable Dear ImGui UI
+# (#7 Soil Sandbox, #2 Main Menu & Match Loop, Drivetrain Actuation HUD)
 # `cimgui` is imported and linked ONLY when `-d:hud` is defined.
 
+import std / math
 import tank3d_core, client_sim, match_coro, sdl3_gpu
 when defined(hud):
   import cimgui
+
+const
+  DrivetrainHistLen* = 180  # 6.0 s rolling window at 30 Hz sim rate
 
 type
   HudTuning* = object
@@ -14,6 +19,45 @@ type
     yawAssist*: bool
     centerlineStart*: bool
     twinStick*: bool
+    showGameplayHud*: bool
+    showDevOverlay*: bool
+
+  HudDrivetrain* = object
+    leftCmd*: float32
+    rightCmd*: float32
+    leftSpin*: float32
+    rightSpin*: float32
+    leftSlip*: float32
+    rightSlip*: float32
+    groundSpeed*: float32
+    horizSpeed*: float32
+    yawRate*: float32
+    slipRatio*: float32
+    bellyDrag*: float32
+    avgRutUnder*: float32
+    turretRelYaw*: float32
+    reloadFrac*: float32
+    boostActive*: bool
+    braking*: bool
+    flipped*: bool
+    slotIdx*: int32
+    isAiDriven*: bool
+
+  DrivetrainHistory* = object
+    timeSec*: array[DrivetrainHistLen, float32]
+    leftCmdSpd*: array[DrivetrainHistLen, float32]
+    rightCmdSpd*: array[DrivetrainHistLen, float32]
+    leftSpin*: array[DrivetrainHistLen, float32]
+    rightSpin*: array[DrivetrainHistLen, float32]
+    fwdSpd*: array[DrivetrainHistLen, float32]
+    slipPct*: array[DrivetrainHistLen, float32]
+    rutCm*: array[DrivetrainHistLen, float32]
+    bellyCm*: array[DrivetrainHistLen, float32]
+    diffCmd*: array[DrivetrainHistLen, float32]
+    yawRate*: array[DrivetrainHistLen, float32]
+    frames*: array[DrivetrainHistLen, int32]
+    head*: int32
+    count*: int32
 
   HudTelemetry* = object
     frame*: int32
@@ -80,6 +124,107 @@ proc fmtRaceClock*(frame: int32): string =
   let secs = totalSec mod 60
   let secPad = if secs < 10: "0" & $secs else: $secs
   $mins & ":" & secPad & "." & $(tenths mod 10)
+
+proc fmtFixed1(v: float32): string =
+  let neg = v < 0.0'f32
+  let scaled = int(abs(v) * 10.0'f32 + 0.5'f32)
+  let sgn = if neg and scaled > 0: "-" else: ""
+  sgn & $(scaled div 10) & "." & $(scaled mod 10)
+
+proc fmtSigned1(v: float32): string =
+  let scaled = int(abs(v) * 10.0'f32 + 0.5'f32)
+  let sgn = if v < 0.0'f32 and scaled > 0: "-" else: "+"
+  sgn & $(scaled div 10) & "." & $(scaled mod 10)
+
+proc fmtSigned2(v: float32): string =
+  let scaled = int(abs(v) * 100.0'f32 + 0.5'f32)
+  let sgn = if v < 0.0'f32 and scaled > 0: "-" else: "+"
+  let frac = scaled mod 100
+  let fPad = if frac < 10: "0" & $frac else: $frac
+  sgn & $(scaled div 100) & "." & fPad
+
+proc computeDrivetrainTelemetry*(rs: RenderState; lastInps: array[2, NetInput];
+                                 slot: int; isAiDriven: bool): HudDrivetrain =
+  let tk = rs.tanks[slot]
+  let inp = lastInps[slot]
+  let lCmd = float32(inp.lCmdQ) * 0.001'f32
+  let rCmd = float32(inp.rCmdQ) * 0.001'f32
+  let fwd = rotVec(tk.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
+  let up = rotVec(tk.q, v3(0.0'f32, 1.0'f32, 0.0'f32))
+  let vFwd = dot(tk.vel, fwd)
+  let hSpd = float32(sqrt(float64(tk.vel.x * tk.vel.x + tk.vel.z * tk.vel.z)))
+  let yawRate = dot(tk.angVel, up)
+  let vTrackL = vFwd - yawRate * 1.35'f32
+  let vTrackR = vFwd + yawRate * 1.35'f32
+  let avgSpin = 0.5'f32 * (abs(tk.leftSpin) + abs(tk.rightSpin))
+  let hullYaw = Radians(float32(arctan2(float64(-fwd.z), float64(fwd.x))))
+  result = HudDrivetrain(
+    leftCmd: lCmd,
+    rightCmd: rCmd,
+    leftSpin: tk.leftSpin,
+    rightSpin: tk.rightSpin,
+    leftSlip: tk.leftSpin - vTrackL,
+    rightSlip: tk.rightSpin - vTrackR,
+    groundSpeed: vFwd,
+    horizSpeed: hSpd,
+    yawRate: yawRate,
+    slipRatio: clampF(abs(avgSpin - hSpd) / MaxTrackSpeed, 0.0'f32, 1.0'f32),
+    bellyDrag: tk.bellyDrag,
+    avgRutUnder: tk.avgRutUnder,
+    turretRelYaw: toF32(angleDiff(tk.turretYaw, hullYaw)),
+    reloadFrac: clampF(float32(42'i32 - tk.fireCd) / 42.0'f32, 0.0'f32, 1.0'f32),
+    boostActive: (inp.flags and 4'u8) != 0'u8,
+    braking: abs(lCmd) < 0.01'f32 and abs(rCmd) < 0.01'f32 and hSpd > 0.35'f32,
+    flipped: tk.flipped,
+    slotIdx: int32(slot),
+    isAiDriven: isAiDriven
+  )
+
+proc drivetrainStateLabel*(dt: HudDrivetrain): string =
+  if dt.flipped: return "FLIPPED"
+  let diff = dt.leftCmd - dt.rightCmd
+  let sum = dt.leftCmd + dt.rightCmd
+  if dt.braking: return "COAST/BRK"
+  if abs(sum) < 0.15'f32 and abs(diff) > 0.20'f32:
+    return if diff > 0.0'f32: "PIVOT R" else: "PIVOT L"
+  if abs(diff) > 0.25'f32:
+    return if diff > 0.0'f32: "STEER R" else: "STEER L"
+  if sum > 0.10'f32: return if dt.boostActive: "BOOST FWD" else: "DRIVE FWD"
+  if sum < -0.10'f32: return "REVERSE"
+  result = "IDLE"
+
+proc rewindDrivetrainHistory*(h: var DrivetrainHistory; minFrame: int32) =
+  let cap = int32(DrivetrainHistLen)
+  while h.count > 0'i32:
+    let lastIdx = (h.head + cap - 1'i32) mod cap
+    if h.frames[lastIdx] < minFrame: break
+    h.head = lastIdx
+    h.count -= 1'i32
+  if h.count == 0'i32:
+    h.head = 0'i32
+
+proc recordDrivetrainSample*(h: var DrivetrainHistory; frame: int32; dt: HudDrivetrain) =
+  let cap = int32(DrivetrainHistLen)
+  if h.count > 0'i32:
+    let lastIdx = (h.head + cap - 1'i32) mod cap
+    if frame <= h.frames[lastIdx]:
+      rewindDrivetrainHistory(h, frame)
+  let idx = int(h.head)
+  h.frames[idx] = frame
+  h.timeSec[idx] = float32(frame) * Dt
+  h.leftCmdSpd[idx] = dt.leftCmd * MaxTrackSpeed
+  h.rightCmdSpd[idx] = dt.rightCmd * MaxTrackSpeed
+  h.leftSpin[idx] = dt.leftSpin
+  h.rightSpin[idx] = dt.rightSpin
+  h.fwdSpd[idx] = dt.groundSpeed
+  h.slipPct[idx] = dt.slipRatio * 100.0'f32
+  h.rutCm[idx] = clampF(dt.avgRutUnder * 100.0'f32, 0.0'f32, 105.0'f32)
+  h.bellyCm[idx] = clampF(dt.bellyDrag * 100.0'f32, 0.0'f32, 105.0'f32)
+  h.diffCmd[idx] = dt.leftCmd - dt.rightCmd
+  h.yawRate[idx] = dt.yawRate
+  h.head = (h.head + 1'i32) mod cap
+  if h.count < cap:
+    h.count += 1'i32
 
 proc lobbyStatusLabel*(s: NetSession): string =
   case s.phase
@@ -176,31 +321,109 @@ when defined(hud):
       igSameLine()
       if igButton("Back to Menu"): actions.backToMenuReq = true
 
-  proc drawTopRaceBanner(rs: RenderState; localSlot: int; tw: uint32) =
-    let bw = 420.0'f32
-    igSetNextWindowPos((float32(tw) - bw) * 0.5'f32, 12.0'f32)
-    igSetNextWindowSize(bw, 56.0'f32)
-    uiWindow("Race HUD"):
+  # --- Gameplay HUD (Frameless translucent glass, click-through NoInputs) ----
+
+  proc drawTopRaceBanner(rs: RenderState; dt: HudDrivetrain; localSlot: int; tw: uint32) =
+    let bw = 448.0'f32
+    let x = (float32(tw) - bw) * 0.5'f32
+    uiGameplayHud("##gameplay_race_hud", x, 12.0'f32, bw, 32.0'f32, 0.72'f32):
       let myG = int(rs.tanks[localSlot].gateIdx)
       let rvG = int(rs.tanks[1 - localSlot].gateIdx)
       let lap = min(NumLaps, (myG div NumCps) + 1)
       let delta = myG - rvG
       let dStr = if delta >= 0: "+" & $delta else: $delta
-      var line = "Lap " & $lap & "/" & $NumLaps & " | Gate " & $myG & "/" & $TotalGates &
-                 " | Time " & fmtRaceClock(rs.frame) & " | Split " & dStr & "g"
-      igTextUnformatted(toCString(line))
+      var roleTag = if dt.isAiDriven: "AI" elif localSlot == 0: "P1" else: "P2"
+      if delta >= 0:
+        igTextColoredRGBA(0.20'f32, 0.88'f32, 0.58'f32, 1.0'f32, toCString(roleTag))
+      else:
+        igTextColoredRGBA(0.98'f32, 0.75'f32, 0.18'f32, 1.0'f32, toCString(roleTag))
+      igSameLine()
+      var line = "| LAP " & $lap & "/" & $NumLaps & " | GATE " & $myG & "/" & $TotalGates &
+                 " | TIME " & fmtRaceClock(rs.frame) & " | SPLIT " & dStr & "g"
+      igTextColoredRGBA(0.93'f32, 0.96'f32, 1.0'f32, 0.96'f32, toCString(line))
+    if dt.flipped or dt.bellyDrag > 0.08'f32:
+      uiGameplayHud("##gameplay_warn_pill", x, 48.0'f32, bw, 28.0'f32, 0.82'f32):
+        if dt.flipped:
+          var w = "TANK FLIPPED - Press [F] to upright!"
+          igTextColoredRGBA(0.99'f32, 0.36'f32, 0.36'f32, 1.0'f32, toCString(w))
+        else:
+          var w = "BELLY DRAG (" & $int(dt.bellyDrag * 100.0'f32) & " cm) - Hold Shift or press [F]"
+          igTextColoredRGBA(0.99'f32, 0.76'f32, 0.18'f32, 1.0'f32, toCString(w))
 
-proc prepareClientHud*(headless: bool; cmd: ptr SDL_GPUCommandBuffer; tw, th: uint32;
-                       rs: RenderState; localSlot: int;
-                       tuning: var HudTuning; telem: var HudTelemetry;
-                       soilParams: var SoilParams; menuBufs: var HudMenuBufs;
-                       session: NetSession; actions: var HudActions) =
-  actions = default(HudActions)
-  when defined(hud):
-    igNewFrame(headless, cint(tw), cint(th))
-    igSetNextWindowPos(14.0'f32, 14.0'f32)
-    igSetNextWindowSize(365.0'f32, 540.0'f32)
-    uiWindow("Tank3D Live Inspector (fieldPairs)"):
+  proc drawDrivetrainHeader(dt: HudDrivetrain) =
+    let kmh = int(dt.horizSpeed * 3.6'f32 + 0.5'f32)
+    let stateTag = drivetrainStateLabel(dt)
+    var topLine = "DRIVETRAIN  |  " & fmtFixed1(dt.horizSpeed) & " m/s (" & $kmh &
+                  " km/h)  |  YAW " & fmtSigned1(dt.yawRate) & " r/s"
+    igTextColoredRGBA(0.92'f32, 0.96'f32, 1.0'f32, 1.0'f32, toCString(topLine))
+    var subLine = "Mode: " & stateTag & "  |  Fwd " & fmtSigned1(dt.groundSpeed) & " m/s"
+    if dt.flipped:
+      igTextColoredRGBA(0.98'f32, 0.35'f32, 0.35'f32, 1.0'f32, toCString(subLine))
+    elif dt.bellyDrag > 0.08'f32:
+      igTextColoredRGBA(0.98'f32, 0.75'f32, 0.14'f32, 1.0'f32, toCString(subLine))
+    else:
+      igTextColoredRGBA(0.49'f32, 0.83'f32, 0.99'f32, 0.95'f32, toCString(subLine))
+
+  proc drawDrivetrainMeters(dt: HudDrivetrain) =
+    let diffCmd = clampF((dt.leftCmd - dt.rightCmd) * 0.5'f32, -1.0'f32, 1.0'f32)
+    var diffLbl = "DIFF (L-R) " & fmtSigned2(dt.leftCmd - dt.rightCmd) &
+                  " | SLIP " & $int(dt.slipRatio * 100.0'f32 + 0.5'f32) & "%"
+    igDrawBipolarBar(diffCmd, -1.0'f32, 16.0'f32, toCString(diffLbl),
+                     0.22'f32, 0.74'f32, 0.97'f32, 0.96'f32, 0.62'f32, 0.04'f32)
+
+    var heLbl = if dt.reloadFrac >= 0.99'f32: "HE CANNON READY"
+                else: "HE RELOAD " & $int(dt.reloadFrac * 100.0'f32) & "%"
+    heLbl.add " | RUT " & $int(dt.avgRutUnder * 100.0'f32) & "cm | BELLY " &
+              $int(dt.bellyDrag * 100.0'f32) & "cm"
+    igProgressBarColored(dt.reloadFrac, -1.0'f32, 15.0'f32, toCString(heLbl),
+                         0.96'f32, 0.75'f32, 0.18'f32, 0.90'f32)
+
+  proc drawGameplayDrivetrainHud(dt: HudDrivetrain; hist: var DrivetrainHistory; th: uint32) =
+    let mw = 408.0'f32
+    let mh = 342.0'f32
+    let y = max(76.0'f32, float32(th) - mh - 16.0'f32)
+    uiGameplayHud("##gameplay_drivetrain", 16.0'f32, y, mw, mh, 0.74'f32):
+      drawDrivetrainHeader(dt)
+      igDrawDrivetrainPanel(
+        dt.leftCmd, dt.rightCmd, dt.leftSpin, dt.rightSpin, MaxTrackSpeed,
+        dt.leftSlip, dt.rightSlip, dt.turretRelYaw, dt.bellyDrag, dt.avgRutUnder,
+        dt.flipped, dt.boostActive, dt.slotIdx == 1'i32
+      )
+      igPlotDrivetrainActuation(
+        cast[ptr cfloat](addr hist.timeSec[0]),
+        cast[ptr cfloat](addr hist.leftCmdSpd[0]),
+        cast[ptr cfloat](addr hist.rightCmdSpd[0]),
+        cast[ptr cfloat](addr hist.leftSpin[0]),
+        cast[ptr cfloat](addr hist.rightSpin[0]),
+        cast[ptr cfloat](addr hist.fwdSpd[0]),
+        cint(hist.count), cint(hist.head), cint(DrivetrainHistLen),
+        cfloat(MaxTrackSpeed), 6.0'f32, 132.0'f32, false
+      )
+      drawDrivetrainMeters(dt)
+
+  proc drawControlHintPill(tuning: HudTuning; tw, th: uint32) =
+    if tuning.showDevOverlay: return
+    let pw = 368.0'f32
+    let ph = 28.0'f32
+    let x = max(16.0'f32, float32(tw) - pw - 16.0'f32)
+    let y = max(16.0'f32, float32(th) - ph - 16.0'f32)
+    uiGameplayHud("##gameplay_hints", x, y, pw, ph, 0.62'f32):
+      var hint = "WASD Drive | LMB HE | [C] Cam | [H] HUD | [F3] Dev"
+      igTextColoredRGBA(0.70'f32, 0.80'f32, 0.90'f32, 0.88'f32, toCString(hint))
+
+  proc drawGameplayHud(rs: RenderState; dt: HudDrivetrain; hist: var DrivetrainHistory;
+                       tuning: HudTuning; localSlot: int; tw, th: uint32) =
+    if not tuning.showGameplayHud: return
+    drawTopRaceBanner(rs, dt, localSlot, tw)
+    drawGameplayDrivetrainHud(dt, hist, th)
+    drawControlHintPill(tuning, tw, th)
+
+  # --- Debug / Dev Menus (Titled interactive tool windows, [F3] / --dev-hud) -
+
+  proc drawDevInspector(session: NetSession; tuning: var HudTuning;
+                        telem: var HudTelemetry; soilParams: var SoilParams;
+                        actions: var HudActions) =
+    uiDevWindow("[DEV] Inspector & Soil Sandbox [F3]", 14.0'f32, 14.0'f32, 365.0'f32, 336.0'f32):
       var phaseLine = "Net: " & lobbyStatusLabel(session)
       igTextUnformatted(toCString(phaseLine)); igSeparator()
       inspect("Tuning", tuning); igSeparator()
@@ -212,11 +435,46 @@ proc prepareClientHud*(headless: bool; cmd: ptr SDL_GPUCommandBuffer; tw, th: ui
       else:
         inspectReadOnly("Soil Physics (Locked)", soilParams)
 
+  proc drawDevDiagnostics(hist: var DrivetrainHistory; tw, th: uint32) =
+    let mw = 436.0'f32
+    let mh = 332.0'f32
+    let x = max(14.0'f32, float32(tw) - mw - 14.0'f32)
+    let y = max(76.0'f32, float32(th) - mh - 14.0'f32)
+    uiDevWindow("[DEV] Soil, Slip & Yaw Diagnostics (ImPlot)", x, y, mw, mh):
+      igPlotDrivetrainSoilSlip(
+        cast[ptr cfloat](addr hist.timeSec[0]),
+        cast[ptr cfloat](addr hist.slipPct[0]),
+        cast[ptr cfloat](addr hist.rutCm[0]),
+        cast[ptr cfloat](addr hist.bellyCm[0]),
+        cint(hist.count), cint(hist.head), cint(DrivetrainHistLen),
+        6.0'f32, 142.0'f32, true
+      )
+      igPlotDevYawDiff(
+        cast[ptr cfloat](addr hist.timeSec[0]),
+        cast[ptr cfloat](addr hist.diffCmd[0]),
+        cast[ptr cfloat](addr hist.yawRate[0]),
+        cint(hist.count), cint(hist.head), cint(DrivetrainHistLen),
+        6.0'f32, 142.0'f32
+      )
+
+proc prepareClientHud*(headless: bool; cmd: ptr SDL_GPUCommandBuffer; tw, th: uint32;
+                       rs: RenderState; localSlot: int;
+                       tuning: var HudTuning; telem: var HudTelemetry;
+                       drivetrain: HudDrivetrain; dtHist: var DrivetrainHistory;
+                       soilParams: var SoilParams; menuBufs: var HudMenuBufs;
+                       session: NetSession; actions: var HudActions) =
+  actions = default(HudActions)
+  when defined(hud):
+    igNewFrame(headless, cint(tw), cint(th))
+    if tuning.showDevOverlay:
+      drawDevInspector(session, tuning, telem, soilParams, actions)
+      drawDevDiagnostics(dtHist, tw, th)
+
     case session.phase
     of npMenu:
       drawMainMenuModal(menuBufs, actions, tw, th)
     of npOffline, npActive:
-      drawTopRaceBanner(rs, localSlot, tw)
+      drawGameplayHud(rs, drivetrain, dtHist, tuning, localSlot, tw, th)
     of npWaitingForPeer, npConnecting, npCountdown, npTimedOut:
       let mw = 480.0'f32
       let mh = 210.0'f32
@@ -225,9 +483,10 @@ proc prepareClientHud*(headless: bool; cmd: ptr SDL_GPUCommandBuffer; tw, th: ui
       uiWindow("ENet Rollback Match Lobby (.passive)"):
         drawLobbyModalContent(session)
     of npFinished:
-      drawTopRaceBanner(rs, localSlot, tw)
+      drawGameplayHud(rs, drivetrain, dtHist, tuning, localSlot, tw, th)
       drawFinishedModal(session, rs, actions, tw, th)
     igPrepareDrawData(cmd)
   else:
     discard headless; discard cmd; discard tw; discard th; discard rs; discard localSlot
-    discard tuning; discard telem; discard soilParams; discard menuBufs; discard session
+    discard tuning; discard telem; discard drivetrain; discard dtHist
+    discard soilParams; discard menuBufs; discard session

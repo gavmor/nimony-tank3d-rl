@@ -33,6 +33,7 @@ const
   SDL_SCANCODE_D*      = 7
   SDL_SCANCODE_F*      = 9
   SDL_SCANCODE_G*      = 10
+  SDL_SCANCODE_H*      = 11
   SDL_SCANCODE_M*      = 16
   SDL_SCANCODE_R*      = 21
   SDL_SCANCODE_S*      = 22
@@ -40,6 +41,7 @@ const
   SDL_SCANCODE_Y*      = 28
   SDL_SCANCODE_ESCAPE* = 41
   SDL_SCANCODE_SPACE*  = 44
+  SDL_SCANCODE_F3*     = 60
   SDL_SCANCODE_RIGHT*  = 79
   SDL_SCANCODE_LEFT*   = 80
   SDL_SCANCODE_DOWN*   = 81

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds pinned native client dependencies into $SDL3_PREFIX and $DEPS_DIR:
 #   - SDL 3.4.22 (Linux Wayland/X11/Vulkan, macOS Metal, or preinstalled MSYS2 SDL3 on Windows)
-#   - Dear ImGui v1.93.1 + imgui_impl_sdl3 + imgui_impl_sdlgpu3 -> libimgui_sdl3.a
-#   - miniaudio 0.11.26 + third_party/miniaudio_shim.c         -> libminiaudio_tank.a
-#   - cgltf v1.15 + third_party/cgltf_shim.c                   -> libgltf_tank.a
+#   - Dear ImGui v1.93.1 + ImPlot v1.1 + imgui_impl_sdl3 + imgui_impl_sdlgpu3 -> libimgui_sdl3.a
+#   - miniaudio 0.11.26 + third_party/miniaudio_shim.c                        -> libminiaudio_tank.a
+#   - cgltf v1.15 + third_party/cgltf_shim.c                                  -> libgltf_tank.a
 
 set -euo pipefail
 
@@ -11,6 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UNAME_S="$(uname -s)"
 SDL3_VER="3.4.22"
 IMGUI_VER="1.93.1"
+IMPLOT_VER="1.1"
 MINIAUDIO_VER="0.11.26"
 CGLTF_VER="1.15"
 
@@ -49,7 +50,7 @@ else
   TAR_FLAG=""
 fi
 
-mkdir -p "$SDL3_PREFIX" "$DEPS_DIR/imgui" "$DEPS_DIR/miniaudio" "$DEPS_DIR/cgltf" "$DEPS_DIR/include" "$DEPS_LIB" "$WORK_DIR"
+mkdir -p "$SDL3_PREFIX" "$DEPS_DIR/imgui" "$DEPS_DIR/implot" "$DEPS_DIR/miniaudio" "$DEPS_DIR/cgltf" "$DEPS_DIR/include" "$DEPS_LIB" "$WORK_DIR"
 
 # 1. Build SDL 3.4.22 if not already installed in $SDL3_PREFIX
 if [ ! -f "$SDL3_LIB_CHECK" ] && [ ! -f "$SDL3_PREFIX/include/SDL3/SDL.h" ]; then
@@ -77,7 +78,7 @@ else
   echo "=== SDL3 already present at $SDL3_PREFIX ==="
 fi
 
-# 2. Fetch Dear ImGui v1.93.1 & compile static libimgui_sdl3.a
+# 2. Fetch Dear ImGui v1.93.1 + ImPlot v1.1 & compile static libimgui_sdl3.a
 if [ ! -f "$DEPS_DIR/imgui/src/imgui.h" ]; then
   echo "=== Fetching Dear ImGui v$IMGUI_VER ==="
   curl -fsSL "https://github.com/ocornut/imgui/archive/refs/tags/v${IMGUI_VER}.tar.gz" \
@@ -87,20 +88,40 @@ if [ ! -f "$DEPS_DIR/imgui/src/imgui.h" ]; then
   mv "$WORK_DIR/imgui-${IMGUI_VER}" "$DEPS_DIR/imgui/src"
 fi
 
-echo "=== Building libimgui_sdl3.a -> $DEPS_LIB ==="
+if [ ! -f "$DEPS_DIR/implot/src/implot.h" ]; then
+  echo "=== Fetching ImPlot v$IMPLOT_VER ==="
+  curl -fsSL "https://github.com/epezent/implot/archive/refs/tags/v${IMPLOT_VER}.tar.gz" \
+    -o "$WORK_DIR/implot.tar.gz"
+  rm -rf "$WORK_DIR/implot-${IMPLOT_VER}" "$DEPS_DIR/implot/src"
+  tar $TAR_FLAG -xzf "$WORK_DIR/implot.tar.gz" -C "$WORK_DIR"
+  mv "$WORK_DIR/implot-${IMPLOT_VER}" "$DEPS_DIR/implot/src"
+fi
+
+echo "=== Building libimgui_sdl3.a (Dear ImGui + ImPlot) -> $DEPS_LIB ==="
 IMGUI_SRC="$DEPS_DIR/imgui/src"
-CXXFLAGS="-O2 -std=c++17 -I$IMGUI_SRC -I$IMGUI_SRC/backends -I$SDL3_PREFIX/include"
-"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/imgui.cpp" -o "$WORK_DIR/imgui.o"
-"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/imgui_draw.cpp" -o "$WORK_DIR/imgui_draw.o"
-"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/imgui_tables.cpp" -o "$WORK_DIR/imgui_tables.o"
-"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/imgui_widgets.cpp" -o "$WORK_DIR/imgui_widgets.o"
-"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/backends/imgui_impl_sdl3.cpp" -o "$WORK_DIR/imgui_impl_sdl3.o"
-"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/backends/imgui_impl_sdlgpu3.cpp" -o "$WORK_DIR/imgui_impl_sdlgpu3.o"
+IMPLOT_SRC="$DEPS_DIR/implot/src"
+CXXFLAGS="-O2 -std=c++17 -I$IMGUI_SRC -I$IMGUI_SRC/backends -I$IMPLOT_SRC -I$SDL3_PREFIX/include"
+compile_if_missing() {
+  local src="$1"
+  local obj="$2"
+  if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
+    "$CXX_BIN" $CXXFLAGS -c "$src" -o "$obj"
+  fi
+}
+compile_if_missing "$IMGUI_SRC/imgui.cpp" "$WORK_DIR/imgui.o"
+compile_if_missing "$IMGUI_SRC/imgui_draw.cpp" "$WORK_DIR/imgui_draw.o"
+compile_if_missing "$IMGUI_SRC/imgui_tables.cpp" "$WORK_DIR/imgui_tables.o"
+compile_if_missing "$IMGUI_SRC/imgui_widgets.cpp" "$WORK_DIR/imgui_widgets.o"
+compile_if_missing "$IMGUI_SRC/backends/imgui_impl_sdl3.cpp" "$WORK_DIR/imgui_impl_sdl3.o"
+compile_if_missing "$IMGUI_SRC/backends/imgui_impl_sdlgpu3.cpp" "$WORK_DIR/imgui_impl_sdlgpu3.o"
+compile_if_missing "$IMPLOT_SRC/implot.cpp" "$WORK_DIR/implot.o"
+compile_if_missing "$IMPLOT_SRC/implot_items.cpp" "$WORK_DIR/implot_items.o"
 "$CXX_BIN" $CXXFLAGS -c "$REPO_ROOT/third_party/cimgui_sdl3.cpp" -o "$WORK_DIR/cimgui_sdl3.o"
 ar rcs "$DEPS_LIB/libimgui_sdl3.a" \
   "$WORK_DIR/imgui.o" "$WORK_DIR/imgui_draw.o" "$WORK_DIR/imgui_tables.o" \
   "$WORK_DIR/imgui_widgets.o" "$WORK_DIR/imgui_impl_sdl3.o" \
-  "$WORK_DIR/imgui_impl_sdlgpu3.o" "$WORK_DIR/cimgui_sdl3.o"
+  "$WORK_DIR/imgui_impl_sdlgpu3.o" "$WORK_DIR/implot.o" "$WORK_DIR/implot_items.o" \
+  "$WORK_DIR/cimgui_sdl3.o"
 
 # 3. Fetch miniaudio 0.11.26 & compile static libminiaudio_tank.a
 if [ ! -f "$DEPS_DIR/miniaudio/miniaudio.h" ]; then
