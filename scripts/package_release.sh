@@ -24,6 +24,9 @@ cp "$REPO_ROOT/build/libtank3d_env.so" "$STAGE/libtank3d_env.so"
 
 # Runtime assets, SPIR-V shaders, standalone browser racer & docs
 cp "$REPO_ROOT/assets/ppo_weights_h48.bin" "$STAGE/assets/"
+if [ -f "$REPO_ROOT/assets/tank.glb" ]; then
+  cp "$REPO_ROOT/assets/tank.glb" "$STAGE/assets/"
+fi
 cp "$REPO_ROOT/build/shaders/"*.spv "$STAGE/build/shaders/"
 cp "$REPO_ROOT/play.html" "$REPO_ROOT/README.md" "$REPO_ROOT/LICENSE" "$STAGE/"
 
@@ -49,7 +52,7 @@ fi
 (
   cd "$STAGE"
   sha256sum tank_client tank_client_hud tank_client_audio tank_client_full enet_rollback \
-    libtank3d_env.so play.html assets/ppo_weights_h48.bin build/shaders/*.spv lib/* > SHA256SUMS.txt
+    libtank3d_env.so play.html assets/* build/shaders/*.spv lib/* > SHA256SUMS.txt
 )
 
 TARBALL="$DIST_DIR/${PKG_NAME}.tar.gz"

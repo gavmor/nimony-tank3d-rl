@@ -84,7 +84,7 @@ jobs:
           path: |
             /home/runner/sdl3
             /home/runner/deps
-          key: deps-sdl3.4.22-imgui1.93.1-ma0.11.26-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
+          key: deps-sdl3.4.22-imgui1.93.1-ma0.11.26-cgltf1.15-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
 
       - name: Build native dependencies (SDL 3.4.22, ImGui v1.93.1, miniaudio 0.11.26)
         if: steps.cache-deps.outputs.cache-hit != 'true'

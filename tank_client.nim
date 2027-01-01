@@ -33,6 +33,7 @@ import sdl3_gpu
 import client_hud
 import gamepad
 import wan_replay
+import cgltf
 when defined(hud):
   import cimgui
 when defined(audio):
@@ -314,6 +315,27 @@ proc makeBarrelMesh(dev: ptr SDL_GPUDevice; ok: var bool): GpuMesh =
   let buf = createGpuMesh(dev, v, ok)
   result = GpuMesh(vbo: buf, vertCount: uint32(v.len div 9))
 
+proc loadOrMakeHull(dev: ptr SDL_GPUDevice; glbPath: string;
+                    hr, hg, hb, sr, sg, sb: float32; ok: var bool; usedGltf: var bool): GpuMesh =
+  var v: seq[float32] = @[]
+  if glbPath.len > 0 and loadGltfNodeVerts(glbPath, "Hull", hr, hg, hb, v):
+    usedGltf = true
+    return GpuMesh(vbo: createGpuMesh(dev, v, ok), vertCount: uint32(v.len div 9))
+  makeHullMesh(dev, hr, hg, hb, sr, sg, sb, ok)
+
+proc loadOrMakeTurret(dev: ptr SDL_GPUDevice; glbPath: string;
+                      tr, tg, tb, ar, ag, ab: float32; ok: var bool): GpuMesh =
+  var v: seq[float32] = @[]
+  if glbPath.len > 0 and loadGltfNodeVerts(glbPath, "Turret", tr, tg, tb, v):
+    return GpuMesh(vbo: createGpuMesh(dev, v, ok), vertCount: uint32(v.len div 9))
+  makeTurretMesh(dev, tr, tg, tb, ar, ag, ab, ok)
+
+proc loadOrMakeBarrel(dev: ptr SDL_GPUDevice; glbPath: string; ok: var bool): GpuMesh =
+  var v: seq[float32] = @[]
+  if glbPath.len > 0 and loadGltfNodeVerts(glbPath, "Barrel", 1.0'f32, 1.0'f32, 1.0'f32, v):
+    return GpuMesh(vbo: createGpuMesh(dev, v, ok), vertCount: uint32(v.len div 9))
+  makeBarrelMesh(dev, ok)
+
 proc makeGateMesh(dev: ptr SDL_GPUDevice; r, g, b: float32; active: bool; ok: var bool): GpuMesh =
   var v: seq[float32] = @[]
   let h = if active: 3.2'f32 else: 1.7'f32
@@ -567,7 +589,7 @@ proc initGpuDeviceAndWindow(headless: bool; w, h: uint32): GpuDeviceInit =
   result.colorFmt = SDL_GetGPUSwapchainTextureFormat(createdDev, wNonNil)
   result.ok = true
 
-proc initGpuSession(shaderDir: string; headless: bool): GpuSession =
+proc initGpuSession(shaderDir, modelPath: string; headless: bool): GpuSession =
   ## Narrows every fallible SDL3 constructor once at the boundary and returns
   ## either `GpuDisabled()` or `GpuActive(r)` where all core handles are non-nil.
   let w = uint32(WinWInit)
@@ -588,22 +610,26 @@ proc initGpuSession(shaderDir: string; headless: bool): GpuSession =
     return GpuDisabled()
 
   var meshOk = true
+  var usedGltf = false
   var rr = GpuRenderer(
     dev: dev, win: di.win, headless: headless, w: w, h: h, colorFmt: di.colorFmt,
     offColorTex: di.offColorTex, depthTex: nil, depthW: 0'u32, depthH: 0'u32,
     soilTex: soilTex, soilSampler: soilSampler, soilTransfer: soilTransfer,
     readbackBuf: di.readbackBuf, terrainPipe: terrainPipe, meshPipe: meshPipe,
     terrainVbo: terrainVbo, terrainIbo: terrainIbo, terrainIdxCount: tbuf.idxCount,
-    humanHull: makeHullMesh(dev, 0.36, 0.55, 0.23, 0.85, 0.95, 0.25, meshOk),
-    humanTurret: makeTurretMesh(dev, 0.46, 0.67, 0.29, 0.95, 0.78, 0.18, meshOk),
-    aiHull: makeHullMesh(dev, 0.16, 0.44, 0.68, 0.35, 0.85, 0.98, meshOk),
-    aiTurret: makeTurretMesh(dev, 0.22, 0.56, 0.82, 0.55, 0.92, 1.0, meshOk),
-    barrelMesh: makeBarrelMesh(dev, meshOk),
+    humanHull: loadOrMakeHull(dev, modelPath, 0.36, 0.55, 0.23, 0.85, 0.95, 0.25, meshOk, usedGltf),
+    humanTurret: loadOrMakeTurret(dev, modelPath, 0.46, 0.67, 0.29, 0.95, 0.78, 0.18, meshOk),
+    aiHull: loadOrMakeHull(dev, modelPath, 0.16, 0.44, 0.68, 0.35, 0.85, 0.98, meshOk, usedGltf),
+    aiTurret: loadOrMakeTurret(dev, modelPath, 0.22, 0.56, 0.82, 0.55, 0.92, 1.0, meshOk),
+    barrelMesh: loadOrMakeBarrel(dev, modelPath, meshOk),
     activeGateMesh: makeGateMesh(dev, 0.14, 0.92, 0.46, true, meshOk),
     idleGateMesh: makeGateMesh(dev, 0.85, 0.68, 0.22, false, meshOk),
     reticleMesh: makeReticleMesh(dev, meshOk),
     shellMesh: makeShellMesh(dev, meshOk)
   )
+  if usedGltf:
+    echo "Loaded glTF 2.0 articulated tank: ", modelPath, " (hull=", rr.humanHull.vertCount,
+         "v, turret=", rr.humanTurret.vertCount, "v, barrel=", rr.barrelMesh.vertCount, "v)"
   ensureDepthTex(rr, w, h)
   result = GpuActive(r: rr)
 
@@ -951,6 +977,7 @@ type
     roomCode: string
     weightsPath: string
     shaderDir: string
+    modelPath: string
     shotPath: string
     shotOnPhase: string
     recordPath: string
@@ -1002,6 +1029,7 @@ proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
   of "--vs-ai": cfg.mode = cmVsAi; cfg.explicitMode = true
   of "--spectate": cfg.mode = cmSpectate; cfg.explicitMode = true
   of "--headless": cfg.headless = true; cfg.explicitMode = true
+  of "--no-gltf": cfg.modelPath = ""
   of "--cam:overview": cfg.initCam = camOverview
   of "--cam:gunner": cfg.initCam = camGunner
   of "--cam:chase": cfg.initCam = camChase
@@ -1021,6 +1049,7 @@ proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
 proc parseValueArg(cfg: var ClientConfig; arg: string) =
   if arg.startsWith("--weights:"): cfg.weightsPath = arg.substr(10)
   elif arg.startsWith("--shaders:"): cfg.shaderDir = arg.substr(10)
+  elif arg.startsWith("--model:"): cfg.modelPath = arg.substr(8)
   elif arg.startsWith("--room:"): cfg.roomCode = arg.substr(7)
   elif arg.startsWith("--headless-shot:"): cfg.shotPath = arg.substr(16)
   elif arg.startsWith("--shot-on-phase:"): cfg.shotOnPhase = arg.substr(16)
@@ -1038,7 +1067,8 @@ proc parseCliArgs(): ClientConfig =
   result = ClientConfig(
     mode: cmVsAi, explicitMode: false, hostIp: "127.0.0.1", port: 17400'u16,
     roomCode: DefaultRoomCode, weightsPath: "assets/ppo_weights_h48.bin",
-    shaderDir: "build/shaders", shotPath: "", shotOnPhase: "", recordPath: "",
+    shaderDir: "build/shaders", modelPath: "assets/tank.glb",
+    shotPath: "", shotOnPhase: "", recordPath: "",
     recordRepPath: "", playRepPath: "", inputDelay: 0,
     cdTicksOverride: 0, shotSteps: 240, maxFrames: 0, initCam: camChase
   )
@@ -1736,7 +1766,7 @@ proc main() =
   if not startNetLobby(cfg, addr sched, addr session): return
 
   let wantGpu = (not cfg.headless) or (cfg.shotPath.len > 0) or (cfg.recordPath.len > 0)
-  var gpuSess: GpuSession = if wantGpu: initGpuSession(cfg.shaderDir, cfg.headless) else: GpuDisabled()
+  var gpuSess: GpuSession = if wantGpu: initGpuSession(cfg.shaderDir, cfg.modelPath, cfg.headless) else: GpuDisabled()
   if wantGpu:
     case gpuSess
     of GpuDisabled(): shutdownSession(session); return

@@ -81,5 +81,18 @@ echo "=== Building libminiaudio_tank.a -> $DEPS_LIB ==="
 gcc -O2 -I"$DEPS_DIR/miniaudio" -c "$REPO_ROOT/third_party/miniaudio_shim.c" -o "$WORK_DIR/miniaudio_shim.o"
 ar rcs "$DEPS_LIB/libminiaudio_tank.a" "$WORK_DIR/miniaudio_shim.o"
 
-ls -lh "$SDL3_PREFIX/lib/libSDL3.so"* "$DEPS_LIB/libimgui_sdl3.a" "$DEPS_LIB/libminiaudio_tank.a"
+# 4. Fetch cgltf 1.15 & compile static libgltf_tank.a
+CGLTF_VER="1.15"
+mkdir -p "$DEPS_DIR/cgltf"
+if [ ! -f "$DEPS_DIR/cgltf/cgltf.h" ]; then
+  echo "=== Fetching cgltf v$CGLTF_VER ==="
+  curl -fsSL "https://raw.githubusercontent.com/jkuhlmann/cgltf/v${CGLTF_VER}/cgltf.h" \
+    -o "$DEPS_DIR/cgltf/cgltf.h"
+fi
+
+echo "=== Building libgltf_tank.a -> $DEPS_LIB ==="
+gcc -O2 -I"$DEPS_DIR/cgltf" -c "$REPO_ROOT/third_party/cgltf_shim.c" -o "$WORK_DIR/cgltf_shim.o"
+ar rcs "$DEPS_LIB/libgltf_tank.a" "$WORK_DIR/cgltf_shim.o"
+
+ls -lh "$SDL3_PREFIX/lib/libSDL3.so"* "$DEPS_LIB/libimgui_sdl3.a" "$DEPS_LIB/libminiaudio_tank.a" "$DEPS_LIB/libgltf_tank.a"
 echo "=== Dependencies ready ==="
