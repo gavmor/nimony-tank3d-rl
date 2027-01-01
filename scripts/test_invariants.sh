@@ -12,10 +12,25 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NIMONY="${NIMONY:-nimony}"
 SDL3_PREFIX="${SDL3_PREFIX:-$HOME/sdl3}"
-TMP_DIR="$(mktemp -d /tmp/tank3d-invariants-XXXXXX)"
+PYTHON_BIN="${PYTHON:-$(command -v python3 || command -v python)}"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tank3d-invariants-XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-export CPATH="${SDL3_PREFIX}/include:${CPATH:-}"
+to_nim_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+REPO_NIM="$(to_nim_path "$REPO_ROOT")"
+SDL3_INC="$(to_nim_path "${SDL3_PREFIX}/include")"
+if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
+  export CPATH="${SDL3_INC}${CPATH:+;${CPATH}}"
+else
+  export CPATH="${SDL3_INC}:${CPATH:-}"
+fi
 
 expect_compile_error() {
   local name="$1"
@@ -23,7 +38,7 @@ expect_compile_error() {
   local file="$3"
   local nc="$TMP_DIR/nc_${name}"
   local out
-  if out="$("$NIMONY" c --nimcache:"$nc" -p:"$REPO_ROOT" "$file" 2>&1)"; then
+  if out="$("$NIMONY" c --nimcache:"$(to_nim_path "$nc")" -p:"$REPO_NIM" "$(to_nim_path "$file")" 2>&1)"; then
     echo "FAIL [$name]: expected compile error matching '$pattern', but compilation succeeded!" >&2
     exit 1
   fi
@@ -115,6 +130,6 @@ EOF
 expect_compile_error "move_only_gamepad" "'=dup' is not available for type <GamepadHandle>" "$TMP_DIR/t7_gamepad_copy.nim"
 
 # 8. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
-python3 "$REPO_ROOT/scripts/check_flmm.py" --repo "$REPO_ROOT" --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
+"$PYTHON_BIN" "$REPO_ROOT/scripts/check_flmm.py" --repo "$REPO_ROOT" --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
 
 echo "ALL 7 COMPILE-TIME INVARIANT PROOFS + 5/5 FLMM GATE PASSED!"

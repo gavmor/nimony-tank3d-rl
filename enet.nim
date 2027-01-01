@@ -1,5 +1,8 @@
 # Minimal pure-Nimony importc binding to libenet 1.3.17 (/usr/include/enet/enet.h)
-{.passL: "-lenet".}
+when defined(windows):
+  {.passL: "-lenet -lws2_32 -lwinmm".}
+else:
+  {.passL: "-lenet".}
 
 const
   ENET_HOST_ANY* = 0'u32

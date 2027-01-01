@@ -1,13 +1,19 @@
 NIMONY ?= nimony
 PYTHON ?= python3
+UNAME_M := $(shell uname -m)
 # Safe on the C backend because tank3d_core.nim sets {.passC: "-ffp-contract=off".}.
-# Do NOT pass --cpuPreset:x86-64-v3 to `nimony n` (see issue #1).
+# Do NOT pass --cpuPreset:x86-64-v3 to `nimony n` (see issue #1) or on arm64 hosts.
+ifeq ($(UNAME_M),x86_64)
 C_PRESET ?= --cpuPreset:x86-64-v3
+else
+C_PRESET ?=
+endif
 # Optional custom prefixes (leave empty when libs are installed system-wide)
 SDL3_PREFIX ?= $(shell if pkg-config --exists sdl3 2>/dev/null; then pkg-config --variable=prefix sdl3; elif [ -d "$$HOME/sdl3" ]; then echo "$$HOME/sdl3"; fi)
 DEPS_LIB ?= $(shell if [ -d "$$HOME/deps/lib" ]; then echo "$$HOME/deps/lib"; fi)
+BREW_PREFIX ?= $(shell if [ -d "/opt/homebrew" ]; then echo "/opt/homebrew"; fi)
 
-.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test check-flmm deps test-invariants release-pkg play clean
+.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test check-flmm deps test-invariants release-pkg play clean
 
 all: lib
 
@@ -60,22 +66,10 @@ rollback:
 	./build/enet_rollback
 
 shaders:
-	@mkdir -p build/shaders
-	@if command -v glslc >/dev/null 2>&1; then \
-	  for s in terrain.vert terrain.frag mesh.vert mesh.frag shadow.frag; do \
-	    glslc shaders/$$s -o build/shaders/$$s.spv; \
-	  done; \
-	elif command -v glslangValidator >/dev/null 2>&1; then \
-	  for s in terrain.vert terrain.frag mesh.vert mesh.frag shadow.frag; do \
-	    glslangValidator -V shaders/$$s -o build/shaders/$$s.spv; \
-	  done; \
-	else \
-	  echo "Error: install glslc (shaderc) or glslangValidator (glslang-tools) to compile SPIR-V shaders" >&2; exit 1; \
-	fi
-	@ls -lh build/shaders/*.spv
+	./scripts/compile_shaders.sh
 
-CLIENT_ENV = CPATH="$(if $(SDL3_PREFIX),$(SDL3_PREFIX)/include:)$$CPATH" \
-             LIBRARY_PATH="$(if $(SDL3_PREFIX),$(SDL3_PREFIX)/lib:)$(if $(DEPS_LIB),$(DEPS_LIB):)$$LIBRARY_PATH" \
+CLIENT_ENV = CPATH="$(if $(SDL3_PREFIX),$(SDL3_PREFIX)/include:)$(if $(BREW_PREFIX),$(BREW_PREFIX)/include:)$$CPATH" \
+             LIBRARY_PATH="$(if $(SDL3_PREFIX),$(SDL3_PREFIX)/lib:)$(if $(DEPS_LIB),$(DEPS_LIB):)$(if $(BREW_PREFIX),$(BREW_PREFIX)/lib:)$$LIBRARY_PATH" \
              LD_RUN_PATH="$(SDL3_PREFIX)/lib"
 
 client: shaders

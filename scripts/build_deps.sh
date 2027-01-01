@@ -1,48 +1,71 @@
 #!/usr/bin/env bash
 # Builds pinned native client dependencies into $SDL3_PREFIX and $DEPS_DIR:
-#   - SDL 3.4.22 (Wayland + X11 + Vulkan SDL_gpu + Offscreen)
+#   - SDL 3.4.22 (Linux Wayland/X11/Vulkan, macOS Metal, or preinstalled MSYS2 SDL3 on Windows)
 #   - Dear ImGui v1.93.1 + imgui_impl_sdl3 + imgui_impl_sdlgpu3 -> libimgui_sdl3.a
 #   - miniaudio 0.11.26 + third_party/miniaudio_shim.c         -> libminiaudio_tank.a
-#
-# System apt prerequisites (Ubuntu 24.04):
-#   sudo apt-get install -y build-essential cmake ninja-build pkg-config curl \
-#     libopenblas-dev libenet-dev libvulkan-dev glslang-tools mesa-vulkan-drivers \
-#     libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
-#     libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libdecor-0-dev libegl-dev
+#   - cgltf v1.15 + third_party/cgltf_shim.c                   -> libgltf_tank.a
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+UNAME_S="$(uname -s)"
 SDL3_VER="3.4.22"
 IMGUI_VER="1.93.1"
 MINIAUDIO_VER="0.11.26"
+CGLTF_VER="1.15"
 
-SDL3_PREFIX="${SDL3_PREFIX:-$HOME/sdl3}"
+if [[ "$UNAME_S" == MINGW* || "$UNAME_S" == MSYS* ]]; then
+  SDL3_PREFIX="${SDL3_PREFIX:-/mingw64}"
+else
+  SDL3_PREFIX="${SDL3_PREFIX:-$HOME/sdl3}"
+fi
 DEPS_DIR="${DEPS_DIR:-$HOME/deps}"
 DEPS_LIB="$DEPS_DIR/lib"
 WORK_DIR="${WORK_DIR:-/tmp/tank3d-deps-build}"
-NPROC="$(nproc 2>/dev/null || echo 4)"
 
-mkdir -p "$SDL3_PREFIX" "$DEPS_DIR/imgui" "$DEPS_DIR/miniaudio" "$DEPS_LIB" "$WORK_DIR"
+if [ "$UNAME_S" = "Darwin" ]; then
+  NPROC="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  CC_BIN="${CC:-clang}"
+  CXX_BIN="${CXX:-clang++}"
+  SDL3_LIB_CHECK="$SDL3_PREFIX/lib/libSDL3.dylib"
+elif [[ "$UNAME_S" == MINGW* || "$UNAME_S" == MSYS* ]]; then
+  NPROC="$(nproc 2>/dev/null || echo 4)"
+  CC_BIN="${CC:-gcc}"
+  CXX_BIN="${CXX:-g++}"
+  SDL3_LIB_CHECK="$SDL3_PREFIX/lib/libSDL3.dll.a"
+else
+  NPROC="$(nproc 2>/dev/null || echo 4)"
+  CC_BIN="${CC:-gcc}"
+  CXX_BIN="${CXX:-g++}"
+  SDL3_LIB_CHECK="$SDL3_PREFIX/lib/libSDL3.so"
+fi
+
+mkdir -p "$SDL3_PREFIX" "$DEPS_DIR/imgui" "$DEPS_DIR/miniaudio" "$DEPS_DIR/cgltf" "$DEPS_LIB" "$WORK_DIR"
 
 # 1. Build SDL 3.4.22 if not already installed in $SDL3_PREFIX
-if [ ! -f "$SDL3_PREFIX/lib/libSDL3.so" ]; then
-  echo "=== Building SDL $SDL3_VER -> $SDL3_PREFIX ==="
+if [ ! -f "$SDL3_LIB_CHECK" ] && [ ! -f "$SDL3_PREFIX/include/SDL3/SDL.h" ]; then
+  echo "=== Building SDL $SDL3_VER ($UNAME_S) -> $SDL3_PREFIX ==="
   curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VER}/SDL3-${SDL3_VER}.tar.gz" \
     -o "$WORK_DIR/SDL3.tar.gz"
-  rm -rf "$WORK_DIR/SDL3-${SDL3_VER}"
+  rm -rf "$WORK_DIR/SDL3-${SDL3_VER}" "$WORK_DIR/sdl3-build"
   tar -xzf "$WORK_DIR/SDL3.tar.gz" -C "$WORK_DIR"
+  CMAKE_EXTRA=()
+  if [ "$UNAME_S" = "Darwin" ]; then
+    CMAKE_EXTRA+=(-DSDL_METAL=ON -DSDL_GPU=ON -DSDL_OFFSCREEN=ON -DSDL_AUDIO=OFF)
+  elif [[ "$UNAME_S" == MINGW* || "$UNAME_S" == MSYS* ]]; then
+    CMAKE_EXTRA+=(-DSDL_VULKAN=ON -DSDL_DIRECTX=ON -DSDL_GPU=ON -DSDL_AUDIO=OFF)
+  else
+    CMAKE_EXTRA+=(-DSDL_VULKAN=ON -DSDL_GPU=ON -DSDL_WAYLAND=ON -DSDL_X11=ON -DSDL_OFFSCREEN=ON -DSDL_AUDIO=OFF)
+  fi
   cmake -S "$WORK_DIR/SDL3-${SDL3_VER}" -B "$WORK_DIR/sdl3-build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$SDL3_PREFIX" \
     -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
-    -DSDL_VULKAN=ON -DSDL_GPU=ON \
-    -DSDL_WAYLAND=ON -DSDL_X11=ON -DSDL_OFFSCREEN=ON \
-    -DSDL_AUDIO=OFF
+    "${CMAKE_EXTRA[@]}"
   cmake --build "$WORK_DIR/sdl3-build" -j "$NPROC"
   cmake --install "$WORK_DIR/sdl3-build"
 else
-  echo "=== SDL $SDL3_VER already present at $SDL3_PREFIX ==="
+  echo "=== SDL3 already present at $SDL3_PREFIX ==="
 fi
 
 # 2. Fetch Dear ImGui v1.93.1 & compile static libimgui_sdl3.a
@@ -58,13 +81,13 @@ fi
 echo "=== Building libimgui_sdl3.a -> $DEPS_LIB ==="
 IMGUI_SRC="$DEPS_DIR/imgui/src"
 CXXFLAGS="-O2 -std=c++17 -I$IMGUI_SRC -I$IMGUI_SRC/backends -I$SDL3_PREFIX/include"
-g++ $CXXFLAGS -c "$IMGUI_SRC/imgui.cpp" -o "$WORK_DIR/imgui.o"
-g++ $CXXFLAGS -c "$IMGUI_SRC/imgui_draw.cpp" -o "$WORK_DIR/imgui_draw.o"
-g++ $CXXFLAGS -c "$IMGUI_SRC/imgui_tables.cpp" -o "$WORK_DIR/imgui_tables.o"
-g++ $CXXFLAGS -c "$IMGUI_SRC/imgui_widgets.cpp" -o "$WORK_DIR/imgui_widgets.o"
-g++ $CXXFLAGS -c "$IMGUI_SRC/backends/imgui_impl_sdl3.cpp" -o "$WORK_DIR/imgui_impl_sdl3.o"
-g++ $CXXFLAGS -c "$IMGUI_SRC/backends/imgui_impl_sdlgpu3.cpp" -o "$WORK_DIR/imgui_impl_sdlgpu3.o"
-g++ $CXXFLAGS -c "$REPO_ROOT/third_party/cimgui_sdl3.cpp" -o "$WORK_DIR/cimgui_sdl3.o"
+"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/imgui.cpp" -o "$WORK_DIR/imgui.o"
+"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/imgui_draw.cpp" -o "$WORK_DIR/imgui_draw.o"
+"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/imgui_tables.cpp" -o "$WORK_DIR/imgui_tables.o"
+"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/imgui_widgets.cpp" -o "$WORK_DIR/imgui_widgets.o"
+"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/backends/imgui_impl_sdl3.cpp" -o "$WORK_DIR/imgui_impl_sdl3.o"
+"$CXX_BIN" $CXXFLAGS -c "$IMGUI_SRC/backends/imgui_impl_sdlgpu3.cpp" -o "$WORK_DIR/imgui_impl_sdlgpu3.o"
+"$CXX_BIN" $CXXFLAGS -c "$REPO_ROOT/third_party/cimgui_sdl3.cpp" -o "$WORK_DIR/cimgui_sdl3.o"
 ar rcs "$DEPS_LIB/libimgui_sdl3.a" \
   "$WORK_DIR/imgui.o" "$WORK_DIR/imgui_draw.o" "$WORK_DIR/imgui_tables.o" \
   "$WORK_DIR/imgui_widgets.o" "$WORK_DIR/imgui_impl_sdl3.o" \
@@ -78,12 +101,10 @@ if [ ! -f "$DEPS_DIR/miniaudio/miniaudio.h" ]; then
 fi
 
 echo "=== Building libminiaudio_tank.a -> $DEPS_LIB ==="
-gcc -O2 -I"$DEPS_DIR/miniaudio" -c "$REPO_ROOT/third_party/miniaudio_shim.c" -o "$WORK_DIR/miniaudio_shim.o"
+"$CC_BIN" -O2 -I"$DEPS_DIR/miniaudio" -c "$REPO_ROOT/third_party/miniaudio_shim.c" -o "$WORK_DIR/miniaudio_shim.o"
 ar rcs "$DEPS_LIB/libminiaudio_tank.a" "$WORK_DIR/miniaudio_shim.o"
 
 # 4. Fetch cgltf 1.15 & compile static libgltf_tank.a
-CGLTF_VER="1.15"
-mkdir -p "$DEPS_DIR/cgltf"
 if [ ! -f "$DEPS_DIR/cgltf/cgltf.h" ]; then
   echo "=== Fetching cgltf v$CGLTF_VER ==="
   curl -fsSL "https://raw.githubusercontent.com/jkuhlmann/cgltf/v${CGLTF_VER}/cgltf.h" \
@@ -91,8 +112,8 @@ if [ ! -f "$DEPS_DIR/cgltf/cgltf.h" ]; then
 fi
 
 echo "=== Building libgltf_tank.a -> $DEPS_LIB ==="
-gcc -O2 -I"$DEPS_DIR/cgltf" -c "$REPO_ROOT/third_party/cgltf_shim.c" -o "$WORK_DIR/cgltf_shim.o"
+"$CC_BIN" -O2 -I"$DEPS_DIR/cgltf" -c "$REPO_ROOT/third_party/cgltf_shim.c" -o "$WORK_DIR/cgltf_shim.o"
 ar rcs "$DEPS_LIB/libgltf_tank.a" "$WORK_DIR/cgltf_shim.o"
 
-ls -lh "$SDL3_PREFIX/lib/libSDL3.so"* "$DEPS_LIB/libimgui_sdl3.a" "$DEPS_LIB/libminiaudio_tank.a" "$DEPS_LIB/libgltf_tank.a"
-echo "=== Dependencies ready ==="
+ls -lh "$DEPS_LIB/libimgui_sdl3.a" "$DEPS_LIB/libminiaudio_tank.a" "$DEPS_LIB/libgltf_tank.a"
+echo "=== Dependencies ready ($UNAME_S) ==="

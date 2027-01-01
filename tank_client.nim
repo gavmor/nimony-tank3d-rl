@@ -390,17 +390,30 @@ proc makeParticleMesh(dev: ptr SDL_GPUDevice; ok: var bool): GpuMesh =
   let buf = createGpuMesh(dev, v, ok)
   result = GpuMesh(vbo: buf, vertCount: uint32(v.len div 9))
 
-proc loadSpirvShader(dev: ptr SDL_GPUDevice; path: string; stage: cint;
-                     numSamplers, numUniforms: uint32): nil ptr SDL_GPUShader =
+proc loadGpuShader(dev: ptr SDL_GPUDevice; shaderDir, baseName: string; stage: cint;
+                   numSamplers, numUniforms: uint32): nil ptr SDL_GPUShader =
+  let fmts = SDL_GetGPUShaderFormats(dev)
+  var ext = ".spv"
+  var fmt = SDL_GPU_SHADERFORMAT_SPIRV
+  var entry: cstring = "main"
+  if (fmts and SDL_GPU_SHADERFORMAT_MSL) != 0'u32:
+    ext = ".msl"
+    fmt = SDL_GPU_SHADERFORMAT_MSL
+    entry = "main0"
+  elif (fmts and SDL_GPU_SHADERFORMAT_DXIL) != 0'u32:
+    ext = ".dxil"
+    fmt = SDL_GPU_SHADERFORMAT_DXIL
+    entry = "main"
+  let path = shaderDir & "/" & baseName & ext
   var bytes = readBinaryFile(path)
   if bytes.len == 0:
-    echo "ERROR: failed to load SPIR-V shader: ", path
+    echo "ERROR: failed to load GPU shader: ", path
     return nil
   var info = default(SDL_GPUShaderCreateInfo)
   info.code_size = csize_t(bytes.len)
   info.code = addr bytes[0]
-  info.entrypoint = "main"
-  info.format = SDL_GPU_SHADERFORMAT_SPIRV
+  info.entrypoint = entry
+  info.format = fmt
   info.stage = stage
   info.num_samplers = numSamplers
   info.num_uniform_buffers = numUniforms
@@ -613,11 +626,11 @@ proc createMeshPipelines(dev: ptr SDL_GPUDevice;
 proc createGpuPipelines(dev: ptr SDL_GPUDevice; shaderDir: string;
                         colorFmt: cint): GpuPipelines =
   result = default(GpuPipelines)
-  let tVert = loadSpirvShader(dev, shaderDir & "/terrain.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 1'u32, 1'u32)
-  let tFrag = loadSpirvShader(dev, shaderDir & "/terrain.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1'u32, 1'u32)
-  let mVert = loadSpirvShader(dev, shaderDir & "/mesh.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0'u32, 1'u32)
-  let mFrag = loadSpirvShader(dev, shaderDir & "/mesh.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1'u32, 1'u32)
-  let sFrag = loadSpirvShader(dev, shaderDir & "/shadow.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 0'u32, 0'u32)
+  let tVert = loadGpuShader(dev, shaderDir, "terrain.vert", SDL_GPU_SHADERSTAGE_VERTEX, 1'u32, 1'u32)
+  let tFrag = loadGpuShader(dev, shaderDir, "terrain.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 1'u32, 1'u32)
+  let mVert = loadGpuShader(dev, shaderDir, "mesh.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0'u32, 1'u32)
+  let mFrag = loadGpuShader(dev, shaderDir, "mesh.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 1'u32, 1'u32)
+  let sFrag = loadGpuShader(dev, shaderDir, "shadow.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 0'u32, 0'u32)
   if tVert == nil or tFrag == nil or mVert == nil or mFrag == nil or sFrag == nil:
     return
   createTerrainPipelines(dev, tVert, tFrag, sFrag, colorFmt, result)
@@ -666,13 +679,15 @@ proc initGpuDeviceAndWindow(headless: bool; w, h: uint32): GpuDeviceInit =
     echo "ERROR: SDL_Init failed: ", SDL_GetError()
     return
   if not headless:
-    result.win = SDL_CreateWindow("Tank3D (SDL3 + Vulkan SDL_gpu)", cint(w), cint(h), SDL_WINDOW_RESIZABLE)
+    result.win = SDL_CreateWindow("Tank3D (SDL3 + SDL_gpu)", cint(w), cint(h), SDL_WINDOW_RESIZABLE)
     if result.win == nil:
       echo "ERROR: SDL_CreateWindow failed: ", SDL_GetError()
       return
-  let createdDev = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan")
+  let wantFmts = SDL_GPU_SHADERFORMAT_SPIRV or SDL_GPU_SHADERFORMAT_MSL or SDL_GPU_SHADERFORMAT_DXIL
+  let drvPref: nil cstring = when defined(macosx) or defined(windows): nil else: "vulkan"
+  let createdDev = SDL_CreateGPUDevice(wantFmts, false, drvPref)
   if createdDev == nil:
-    echo "ERROR: SDL_CreateGPUDevice(vulkan) failed: ", SDL_GetError()
+    echo "ERROR: SDL_CreateGPUDevice failed: ", SDL_GetError()
     return
   result.dev = createdDev
   let drv = SDL_GetGPUDeviceDriver(createdDev)

@@ -10,7 +10,12 @@
 #   3. Listener basis quarantined in `syncListener`, and `Meters` rolloff derived
 #      directly from `tank3d_core.GridW * CellSize` with a compile-time invariant.
 
-{.passL: "-lminiaudio_tank -lpthread -lm -ldl".}
+when defined(macosx):
+  {.passL: "-lminiaudio_tank -lpthread -lm -framework CoreAudio -framework AudioToolbox -framework CoreFoundation".}
+elif defined(windows):
+  {.passL: "-lminiaudio_tank -lole32 -luuid -lwinmm".}
+else:
+  {.passL: "-lminiaudio_tank -lpthread -lm -ldl".}
 
 import std / math
 import tank3d_core
