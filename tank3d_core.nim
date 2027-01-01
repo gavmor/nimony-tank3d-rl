@@ -1,6 +1,7 @@
 # Shared 3D 6-DOF Tracked Tank + Multi-Lap Deformable Soil Physics Core
 # Used by both the C-ABI shared library (tank3d_vec_env.nim) and pure-Nimony PPO (train_ppo.nim).
 
+{.plugin: "plugins/check_sim_purity".}
 {.passC: "-ffp-contract=off".}
 
 import std / math
@@ -318,15 +319,15 @@ proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
     return
 
   let idx = cellIdx(ix, iz)
-  let maxDepth = 0.25'f32 + soft * 1.15'f32
+  let maxDepth = 0.12'f32 + soft * 0.55'f32
   let curDepth = g.baseHeight[idx] - g.height[idx]
   if curDepth >= maxDepth:
     return
 
   let pressureTerm = clampF(loadN / 11000.0'f32, 0.0'f32, 2.0'f32)
   let slipTerm = 0.40'f32 + clampF(slipSpeed * 0.22'f32, 0.0'f32, 2.2'f32)
-  let churnBoost = 1.0'f32 + min(g.rutDepth[idx] * 0.85'f32, 0.95'f32)
-  var delta = soft * soft * pressureTerm * slipTerm * churnBoost * sp.sinkageRate
+  let compactRate = clampF(soft * soft * pressureTerm * slipTerm * (sp.sinkageRate * 14.0'f32), 0.0'f32, 0.45'f32)
+  var delta = (maxDepth - curDepth) * compactRate
   if delta < 0.0005'f32:
     return
   if curDepth + delta > maxDepth:
@@ -340,8 +341,8 @@ proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
 
   depositRutBerm(g, ix, iz, sideDirX, sideDirZ, delta * sp.bermRatio)
 
-  if g.softness[idx] > 0.45'f32:
-    g.softness[idx] = min(0.98'f32, g.softness[idx] + delta * sp.thixotropy)
+  if g.softness[idx] > 0.55'f32:
+    g.softness[idx] = min(0.85'f32, g.softness[idx] + delta * sp.thixotropy * 0.5'f32)
 
 proc computeContactFrame(fwd, gN: Vec3; tFwd, tLat: var Vec3) {.inline.} =
   tFwd = fwd - gN * dot(fwd, gN)

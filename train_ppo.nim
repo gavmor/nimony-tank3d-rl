@@ -12,8 +12,8 @@
 #   -d:blasThreads1   -> Call openblas_set_num_threads(1) at startup
 #   -d:blasThreads4   -> Call openblas_set_num_threads(4) at startup
 
-import std / [syncio, math, monotimes, parfor, assertions]
-import tank3d_core
+import std / [syncio, math, monotimes, parfor, assertions, cmdline, json, strutils]
+import tank3d_core, terrain_config, ppo_policy
 when defined(useBlas):
   import std / envvars
   import openblas
@@ -649,6 +649,152 @@ when not defined(bench):
     discard f.writeBuffer(addr par.p[0], sizeof(par.p))
     f.close()
 
+# --- Phase 2 DR-PPO Soft-Strip Loop Helpers --------------------------------
+
+const
+  DrCenterZ = float32(GridD) * 0.5'f32
+  DrLoopX: array[4, float32] = [10.0'f32, 54.0'f32, 50.0'f32, 14.0'f32]
+  DrLoopZ: array[4, float32] = [DrCenterZ, DrCenterZ, DrCenterZ + 14.0'f32, DrCenterZ + 14.0'f32]
+  DrWpRadius = 3.5'f32
+  DrTargetWps = 20          # 5 laps x 4 waypoints
+  DrMaxSteps = 2100         # 70s cap at 30 Hz
+
+type
+  DrLoopCfg = object
+    active: bool
+    configs: seq[TerrainConfig]
+    outPath: string
+    numUpdates: int
+
+proc loadDrConfigs(path: string): seq[TerrainConfig] =
+  try:
+    var tree = parseJson(readFile(path))
+    result = fromJson(tree, seq[TerrainConfig])
+  except:
+    quit("ERROR: failed to load feasible configs from " & path)
+
+proc parseDrArgs(): DrLoopCfg =
+  result = DrLoopCfg(
+    active: false, configs: @[],
+    outPath: when defined(hid256): "build/ppo_weights_h256.bin" else: "build/ppo_weights.bin",
+    numUpdates: NumUpdates
+  )
+  for i in 1 .. paramCount():
+    let arg = paramStr(i)
+    if arg.startsWith("--feasible:"):
+      result.configs = loadDrConfigs(arg.substr(11))
+      result.active = result.configs.len > 0
+    elif arg.startsWith("--out:"):
+      result.outPath = arg.substr(6)
+    elif arg.startsWith("--updates:"):
+      try: result.numUpdates = parseInt(arg.substr(10))
+      except: discard
+
+func drDistToWp(pos: Vec3; wpIdx: int): float32 {.inline.} =
+  let dx = DrLoopX[wpIdx] - pos.x
+  let dz = DrLoopZ[wpIdx] - pos.z
+  float32(sqrt(float64(dx * dx + dz * dz)))
+
+proc buildEnvObs(e: EnvSlot; drActive: bool): array[ObsDim, float32] =
+  if not drActive:
+    return buildObsArray(e)
+  let wp = int(e.gateIdx) mod 4
+  let nextWp = (wp + 1) mod 4
+  var full = default(array[DuelObsDim, float32])
+  buildRaceObs(e.grid, e.tank, DrLoopX[wp], DrLoopZ[wp], DrLoopX[nextWp], DrLoopZ[nextWp], full)
+  result = default(array[ObsDim, float32])
+  for k in 0 ..< ObsDim: result[k] = full[k]
+
+proc resetEnvSlot(e: var EnvSlot; drCfgs: nil ptr UncheckedArray[TerrainConfig]; nDr: int) =
+  if nDr <= 0 or drCfgs == nil:
+    resetSlot(e); return
+  let cfgIdx = int(nextU64(e.rng) mod uint64(nDr))
+  initFlatSoil(e.grid, 2.0'f32)
+  initSoftStrip(e.grid, drCfgs[cfgIdx], DrCenterZ)
+  let jz = (rand01(e.rng) - 0.5'f32) * 1.6'f32
+  let jYaw = (rand01(e.rng) - 0.5'f32) * 0.25'f32
+  let sx = DrLoopX[0]
+  let sz = DrLoopZ[0] + jz
+  var h, s, r = 0.0'f32
+  sampleSoilObs(e.grid, sx, sz, h, s, r)
+  let halfY = -0.5 * float64(jYaw)
+  e.tank = Tank3D(
+    pos: v3(sx, h + 1.05'f32, sz),
+    vel: v3(0.0'f32, 0.0'f32, 0.0'f32),
+    q: Quat(x: 0.0'f32, y: float32(sin(halfY)), z: 0.0'f32, w: float32(cos(halfY))),
+    angVel: v3(0.0'f32, 0.0'f32, 0.0'f32),
+    leftSpin: 0.0'f32, rightSpin: 0.0'f32,
+    bellyDrag: 0.0'f32, avgRutUnder: 0.0'f32, flipped: false
+  )
+  e.gateIdx = 1'i32
+  e.stepCount = 0'i32
+  e.prevDist = drDistToWp(e.tank.pos, 1)
+  e.epReturn = 0.0'f32
+  e.carvedTotal = 0.0'f32
+  e.maxRut = 0.0'f32
+
+proc stepEnvSlot(e: var EnvSlot; lCmd, rCmd: float32;
+                 drCfgs: nil ptr UncheckedArray[TerrainConfig]; nDr: int): StepOutcome =
+  if nDr <= 0 or drCfgs == nil:
+    return stepSlot(e, lCmd, rCmd)
+  stepTank3D(e.grid, e.tank, lCmd, rCmd, e.carvedTotal, e.maxRut)
+  e.stepCount += 1'i32
+  let wp = int(e.gateIdx) mod 4
+  let dist = drDistToWp(e.tank.pos, wp)
+  var rew = (e.prevDist - dist) * 3.2'f32 - 0.035'f32
+  e.prevDist = dist
+  if e.tank.bellyDrag > 0.0'f32:
+    rew -= e.tank.bellyDrag * 2.5'f32
+  var done, finished = false
+  if dist <= DrWpRadius:
+    e.gateIdx += 1'i32
+    rew += 45.0'f32
+    if int(e.gateIdx) - 1 >= DrTargetWps:
+      rew += 200.0'f32 + float32(DrMaxSteps - int(e.stepCount)) * 0.45'f32
+      done = true; finished = true
+    else:
+      e.prevDist = drDistToWp(e.tank.pos, int(e.gateIdx) mod 4)
+  if e.tank.flipped:
+    rew -= 120.0'f32; done = true
+  if int(e.stepCount) >= DrMaxSteps:
+    done = true
+  e.epReturn += rew
+  result = StepOutcome(
+    reward: rew, done: done, finished: finished,
+    epReturn: e.epReturn, gatesCleared: e.gateIdx - 1'i32,
+    maxRut: e.maxRut, epSteps: e.stepCount
+  )
+  if done:
+    resetEnvSlot(e, drCfgs, nDr)
+
+when not defined(bench):
+  proc evalDrGreedy(par: ptr Params; drCfgs: nil ptr UncheckedArray[TerrainConfig]; nDr: int) =
+    if nDr <= 0 or drCfgs == nil: return
+    let trials = min(16, nDr)
+    var totFin, totWps = 0
+    var totSteps, totRut = 0.0
+    for ti in 0 ..< trials:
+      var e = default(EnvSlot)
+      e.rng = uint64(1000 + ti * 97)
+      resetEnvSlot(e, drCfgs, nDr)
+      var finalRes = default(StepOutcome)
+      for step in 0 ..< DrMaxSteps:
+        var obsArr = buildEnvObs(e, true)
+        var c = default(ForwardCache)
+        forwardActorCritic(par, cast[ptr UncheckedArray[float32]](addr obsArr[0]), 0, c)
+        finalRes = stepEnvSlot(e, float32(tanh(float64(c.mean[0]))),
+                               float32(tanh(float64(c.mean[1]))), drCfgs, nDr)
+        if finalRes.done: break
+      totWps += int(finalRes.gatesCleared)
+      totRut += float64(finalRes.maxRut)
+      if finalRes.finished:
+        totFin += 1
+        totSteps += float64(finalRes.epSteps)
+    let avgLap = if totFin > 0: (totSteps / float64(totFin)) * float64(Dt) / 5.0 else: 0.0
+    echo "  Eval [Phase 2 DR 5-Lap Soft-Strip]: fin=", totFin, "/", trials,
+         " | meanWps=", float64(totWps) / float64(trials), "/20 | avgLap=", avgLap,
+         "s | meanMaxRut=", totRut / float64(trials), "m"
+
 # --- Modular PPO Trainer State & Phases ------------------------------------
 
 type
@@ -668,6 +814,8 @@ type
     curDone: ptr UncheckedArray[uint8]
     stepMetrics: ptr UncheckedArray[StepMetrics]
     perm: seq[int32]
+    drCfgs: nil ptr UncheckedArray[TerrainConfig]
+    nDr: int
     when defined(useBlas):
       bw: ptr BatchWork
       when defined(blasParChunks):
@@ -692,7 +840,9 @@ proc configureBlasThreads(): string =
   else:
     result = "Pure-Nimony-Scalar (workers=" & $GradWorkers & ")"
 
-proc initTrainerState(rng: var uint64): TrainerState =
+proc initTrainerState(rng: var uint64;
+                      drCfgs: nil ptr UncheckedArray[TerrainConfig] = nil;
+                      nDr: int = 0): TrainerState =
   let par = cast[ptr Params](alloc0(sizeof(Params)))
   let parSnap = cast[ptr Params](alloc0(sizeof(Params)))
   let adamM = cast[ptr Params](alloc0(sizeof(Params)))
@@ -711,8 +861,8 @@ proc initTrainerState(rng: var uint64): TrainerState =
     envs[e].rng = 0xC6A4A7935BD1E995'u64 xor (uint64(e + 1) * 0xBF58476D1CE4E5B9'u64)
     envs[e].domainRand = 1'i32
   for e in `||<`(0, NumEnvs, workload = CpuBound):
-    resetSlot(envs[e])
-    let o = buildObsArray(envs[e])
+    resetEnvSlot(envs[e], drCfgs, nDr)
+    let o = buildEnvObs(envs[e], nDr > 0)
     for k in 0 ..< ObsDim: curObs[e * ObsDim + k] = o[k]
     curDone[e] = 0'u8
   when defined(useBlas):
@@ -721,7 +871,7 @@ proc initTrainerState(rng: var uint64): TrainerState =
       result = TrainerState(
         par: par, parSnap: parSnap, adamM: adamM, adamV: adamV, grad: grad, adamStep: 0,
         envs: envs, buf: buf, curObs: curObs, curDone: curDone, stepMetrics: stepMetrics, perm: perm,
-        bw: bw,
+        drCfgs: drCfgs, nDr: nDr, bw: bw,
         workerBw: cast[ptr UncheckedArray[BatchWork]](alloc0(sizeof(BatchWork) * GradWorkers)),
         workerGrads: cast[ptr UncheckedArray[GradStats]](alloc0(sizeof(GradStats) * GradWorkers))
       )
@@ -729,12 +879,13 @@ proc initTrainerState(rng: var uint64): TrainerState =
       result = TrainerState(
         par: par, parSnap: parSnap, adamM: adamM, adamV: adamV, grad: grad, adamStep: 0,
         envs: envs, buf: buf, curObs: curObs, curDone: curDone, stepMetrics: stepMetrics, perm: perm,
-        bw: bw, mbGrad: cast[ptr GradStats](alloc0(sizeof(GradStats)))
+        drCfgs: drCfgs, nDr: nDr, bw: bw, mbGrad: cast[ptr GradStats](alloc0(sizeof(GradStats)))
       )
   else:
     result = TrainerState(
       par: par, parSnap: parSnap, adamM: adamM, adamV: adamV, grad: grad, adamStep: 0,
       envs: envs, buf: buf, curObs: curObs, curDone: curDone, stepMetrics: stepMetrics, perm: perm,
+      drCfgs: drCfgs, nDr: nDr,
       workerGrads: cast[ptr UncheckedArray[GradStats]](alloc0(sizeof(GradStats) * GradWorkers))
     )
 
@@ -755,7 +906,8 @@ proc stepRolloutEnv(e, baseRow: int; std0, std1, m0, m1, val: float32;
                     parSnap: ptr Params; envs: ptr UncheckedArray[EnvSlot];
                     buf: ptr RolloutBuffers; curObs: ptr UncheckedArray[float32];
                     curDone: ptr UncheckedArray[uint8];
-                    stepMetrics: ptr UncheckedArray[StepMetrics]) {.inline.} =
+                    stepMetrics: ptr UncheckedArray[StepMetrics];
+                    drCfgs: nil ptr UncheckedArray[TerrainConfig]; nDr: int) {.inline.} =
   let row = baseRow + e
   let oOff = row * ObsDim; let curOff = e * ObsDim
   for k in 0 ..< ObsDim: buf.obs[oOff + k] = curObs[curOff + k]
@@ -765,10 +917,10 @@ proc stepRolloutEnv(e, baseRow: int; std0, std1, m0, m1, val: float32;
   buf.act[row * ActDim + 0] = a0; buf.act[row * ActDim + 1] = a1
   buf.logp[row] = gaussianLogProb(parSnap, m0, m1, a0, a1)
   buf.val[row] = val
-  let res = stepSlot(envs[e], float32(tanh(float64(a0))), float32(tanh(float64(a1))))
+  let res = stepEnvSlot(envs[e], float32(tanh(float64(a0))), float32(tanh(float64(a1))), drCfgs, nDr)
   buf.rew[row] = res.reward * RewardScale
   curDone[e] = if res.done: 1'u8 else: 0'u8
-  let nextO = buildObsArray(envs[e])
+  let nextO = buildEnvObs(envs[e], nDr > 0)
   for k in 0 ..< ObsDim: curObs[curOff + k] = nextO[k]
   stepMetrics[e] = StepMetrics(
     epReturn: res.epReturn, gates: res.gatesCleared, maxRut: res.maxRut,
@@ -781,6 +933,7 @@ proc collectRollout(st: var TrainerState; ep: var EpAccum) =
   st.parSnap[] = st.par[]
   let parSnap = st.parSnap; let envs = st.envs; let buf = st.buf
   let curObs = st.curObs; let curDone = st.curDone; let stepMetrics = st.stepMetrics
+  let drCfgs = st.drCfgs; let nDr = st.nDr
   for step in 0 ..< RolloutSteps:
     let baseRow = step * NumEnvs
     when defined(useBlas):
@@ -788,13 +941,13 @@ proc collectRollout(st: var TrainerState; ep: var EpAccum) =
       forwardBatchBlas(parSnap, addr curObs[0], NumEnvs, bw)
       for e in `||<`(0, NumEnvs, workload = CpuBound):
         stepRolloutEnv(e, baseRow, std0, std1, bw.mean[e * ActDim + 0], bw.mean[e * ActDim + 1],
-                       bw.val[e], parSnap, envs, buf, curObs, curDone, stepMetrics)
+                       bw.val[e], parSnap, envs, buf, curObs, curDone, stepMetrics, drCfgs, nDr)
     else:
       for e in `||<`(0, NumEnvs, workload = CpuBound):
         var c = default(ForwardCache)
         forwardActorCritic(parSnap, curObs, e * ObsDim, c)
         stepRolloutEnv(e, baseRow, std0, std1, c.mean[0], c.mean[1], c.value,
-                       parSnap, envs, buf, curObs, curDone, stepMetrics)
+                       parSnap, envs, buf, curObs, curDone, stepMetrics, drCfgs, nDr)
     when not defined(bench):
       for e in 0 ..< NumEnvs:
         if stepMetrics[e].done != 0'u8:
@@ -923,32 +1076,37 @@ proc runPpoEpochs(st: var TrainerState; rng: var uint64; lr: float32;
       lastVl = vlSum / float64(MinibatchSize)
       lastClip = clipSum / float64(MinibatchSize)
 
-proc logUpdateProgress(upd, totalEnvSteps: int; tStart, tNow: int64;
+proc logUpdateProgress(upd, totalUpds, totalEnvSteps: int; tStart, tNow: int64;
                        ep: var EpAccum; lastPg, lastVl, lastClip: float64) =
   when not defined(bench):
-    if upd == 1 or upd mod 10 == 0 or upd == NumUpdates:
+    if upd == 1 or upd mod 10 == 0 or upd == totalUpds:
       let elapsed = max(1e-6, float64(tNow - tStart) / 1_000_000_000.0)
       let curSps = int(float64(totalEnvSteps) / elapsed)
       if ep.count > 0:
-        echo "upd ", upd, "/", NumUpdates, " | steps=", totalEnvSteps, " | sps=", curSps,
+        echo "upd ", upd, "/", totalUpds, " | steps=", totalEnvSteps, " | sps=", curSps,
              " | epRet=", int(ep.retSum / float64(ep.count)),
-             " | gates=", int(ep.gatesSum * 10.0 / float64(ep.count)), "/180(x10)",
+             " | gates=", int(ep.gatesSum * 10.0 / float64(ep.count)), "(x10)",
              " | fin=", ep.finSum, "/", ep.count, " | maxRut=", ep.rutSum / float64(ep.count), "m",
              " | vL=", lastVl, " clip=", lastClip
         ep = default(EpAccum)
       else:
-        echo "upd ", upd, "/", NumUpdates, " | steps=", totalEnvSteps, " | sps=", curSps,
+        echo "upd ", upd, "/", totalUpds, " | steps=", totalEnvSteps, " | sps=", curSps,
              " | pgL=", lastPg, " vL=", lastVl
   else:
-    discard upd; discard totalEnvSteps; discard tStart; discard tNow
+    discard upd; discard totalUpds; discard totalEnvSteps; discard tStart; discard tNow
     discard ep; discard lastPg; discard lastVl; discard lastClip
 
 proc main() =
+  let dr = parseDrArgs()
+  let totalUpds = dr.numUpdates
+  let drPtr: nil ptr UncheckedArray[TerrainConfig] =
+    if dr.active: cast[ptr UncheckedArray[TerrainConfig]](addr dr.configs[0]) else: nil
   let modeLabel = configureBlasThreads()
   var rng: uint64 = 0xA24BAED4963EE407'u64
-  var st = initTrainerState(rng)
-  echo "=== PPO Bench [", modeLabel, "] Hid=", Hid, " (", TotalParams, " params) x ",
-       NumUpdates, " updates (", BatchSize * NumUpdates, " env-steps) ==="
+  var st = initTrainerState(rng, drPtr, dr.configs.len)
+  echo "=== PPO [", modeLabel, "] Hid=", Hid, " (", TotalParams, " params) x ",
+       totalUpds, " updates (", BatchSize * totalUpds, " env-steps)",
+       (if dr.active: " | Phase 2 DR (" & $dr.configs.len & " configs)" else: ""), " ==="
 
   let tStart = getMonoTime().ticks
   var totalEnvSteps = 0
@@ -956,8 +1114,8 @@ proc main() =
   var lastPg, lastVl, lastClip = 0.0
   var ep = default(EpAccum)
 
-  for upd in 1 .. NumUpdates:
-    let lr = max(2e-5'f32, BaseLr * (1.0'f32 - float32(upd - 1) / float32(NumUpdates)))
+  for upd in 1 .. totalUpds:
+    let lr = max(2e-5'f32, BaseLr * (1.0'f32 - float32(upd - 1) / float32(totalUpds)))
     let tR0 = getMonoTime().ticks
     collectRollout(st, ep)
     totalEnvSteps += BatchSize
@@ -969,22 +1127,24 @@ proc main() =
     runPpoEpochs(st, rng, lr, backpropNs, lastPg, lastVl, lastClip)
     let tU1 = getMonoTime().ticks
     updateNs += (tU1 - tG1)
-    logUpdateProgress(upd, totalEnvSteps, tStart, tU1, ep, lastPg, lastVl, lastClip)
+    logUpdateProgress(upd, totalUpds, totalEnvSteps, tStart, tU1, ep, lastPg, lastVl, lastClip)
 
   let totalSec = float64(getMonoTime().ticks - tStart) / 1_000_000_000.0
   echo "RESULT | mode=", modeLabel, " | Hid=", Hid, " | params=", TotalParams
   echo "  Total time:   ", totalSec, " s | End-to-end steps/sec: ", int(float64(totalEnvSteps) / totalSec)
-  echo "  Per update:   rollout=", float64(rolloutNs) / (1_000_000.0 * float64(NumUpdates)),
-       " ms | gae=", float64(gaeNs) / (1_000_000.0 * float64(NumUpdates)),
-       " ms | update(total)=", float64(updateNs) / (1_000_000.0 * float64(NumUpdates)),
-       " ms | backprop(pure)=", float64(backpropNs) / (1_000_000.0 * float64(NumUpdates)), " ms"
+  echo "  Per update:   rollout=", float64(rolloutNs) / (1_000_000.0 * float64(totalUpds)),
+       " ms | gae=", float64(gaeNs) / (1_000_000.0 * float64(totalUpds)),
+       " ms | update(total)=", float64(updateNs) / (1_000_000.0 * float64(totalUpds)),
+       " ms | backprop(pure)=", float64(backpropNs) / (1_000_000.0 * float64(totalUpds)), " ms"
   echo "  Final losses: pgL=", lastPg, " vL=", lastVl, " clip=", lastClip
   when not defined(bench):
-    evalGreedy(st.par, 0'i32, 1, 777'u64)
-    evalGreedy(st.par, 1'i32, 16, 999'u64)
-    let outPath = when defined(hid256): "build/ppo_weights_h256.bin" else: "build/ppo_weights.bin"
-    saveWeights(outPath, st.par)
-    echo "  Saved native weights (", sizeof(st.par.p), " bytes) to ", outPath
+    if dr.active:
+      evalDrGreedy(st.par, drPtr, dr.configs.len)
+    else:
+      evalGreedy(st.par, 0'i32, 1, 777'u64)
+      evalGreedy(st.par, 1'i32, 16, 999'u64)
+    saveWeights(dr.outPath, st.par)
+    echo "  Saved native weights (", sizeof(st.par.p), " bytes) to ", dr.outPath
   freeTrainerState(st)
 
 main()

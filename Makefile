@@ -13,7 +13,7 @@ SDL3_PREFIX ?= $(shell if pkg-config --exists sdl3 2>/dev/null; then pkg-config 
 DEPS_LIB ?= $(shell if [ -d "$$HOME/deps/lib" ]; then echo "$$HOME/deps/lib"; fi)
 BREW_PREFIX ?= $(shell if [ -d "/opt/homebrew" ]; then echo "/opt/homebrew"; fi)
 
-.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test check-flmm deps test-invariants release-pkg play clean
+.PHONY: all lib bench es terrain-exp phase1 phase2 phase3 ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test check-flmm deps test-invariants release-pkg play clean
 
 all: lib
 
@@ -31,6 +31,21 @@ bench: lib
 es:
 	@mkdir -p build
 	$(NIMONY) c --opt:speed $(C_PRESET) -r tank3d_multilap.nim
+
+terrain-exp:
+	@mkdir -p build
+	$(NIMONY) c --opt:speed $(C_PRESET) -o:build/terrain_experiment terrain_experiment.nim
+
+phase1: terrain-exp
+	./build/terrain_experiment phase1 $(or $(SAMPLES),1024)
+
+phase2:
+	@mkdir -p build
+	$(NIMONY) c --opt:speed $(C_PRESET) -o:build/train_ppo train_ppo.nim
+	./build/train_ppo --feasible:$(or $(FEASIBLE),feasible.json) --out:$(or $(WEIGHTS),assets/ppo_weights_phase2_dr.bin) --updates:$(or $(UPDATES),220)
+
+phase3: terrain-exp
+	OPENBLAS_NUM_THREADS=1 ./build/terrain_experiment phase3 $(or $(FEASIBLE),feasible.json) $(or $(WEIGHTS),assets/ppo_weights_phase2_dr.bin)
 
 ppo-native:
 	@mkdir -p build
