@@ -265,133 +265,129 @@ proc packInput*(lCmd, rCmd: float32; aimYaw: Radians; fire, unflip, boost: bool)
 proc inputsEqual*(a, b: NetInput): bool {.inline.} =
   a.lCmdQ == b.lCmdQ and a.rCmdQ == b.rCmdQ and a.aimYawQ == b.aimYawQ and a.flags == b.flags
 
+proc fireTankShell(w: var ClientWorld; i: int; curFrame: SimFrame; audioQ: var AudioQueue) =
+  w.fireCd[i] = 42'i32
+  w.recoil[i] = 1.0'f32
+  for sIdx in 0 ..< MaxShells:
+    if w.shells[sIdx].active == 0'u8:
+      let dy = w.turretYaw[i]
+      let dp = w.turretPitch[i]
+      let dir = v3(
+        float32(cos(float64(dy)) * cos(float64(dp))),
+        float32(sin(float64(dp))),
+        float32(-sin(float64(dy)) * cos(float64(dp)))
+      )
+      let pivot = w.tanks[i].pos + rotVec(w.tanks[i].q, v3(-0.15'f32, 0.72'f32, 0.0'f32))
+      let muzzle = pivot + dir * 2.8'f32
+      w.shells[sIdx].pos = muzzle
+      w.shells[sIdx].vel = dir * 34.0'f32 + w.tanks[i].vel * 0.35'f32
+      w.shells[sIdx].life = 84'i32
+      w.shells[sIdx].active = 1'u8
+      w.shells[sIdx].owner = uint8(i)
+      w.tanks[i].vel = w.tanks[i].vel - dir * 0.45'f32
+      pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: uint8(i), kind: evCannonFire, muzzlePos: muzzle))
+      break
+
+proc stepSingleTank(w: var ClientWorld; i: int; inp: NetInput; curFrame: SimFrame; audioQ: var AudioQueue) =
+  let lCmd = float32(inp.lCmdQ) * 0.001'f32
+  let rCmd = float32(inp.rCmdQ) * 0.001'f32
+  let aimYaw = Radians(float32(inp.aimYawQ) * 0.001'f32)
+  if (inp.flags and 2'u8) != 0'u8:
+    var sh, ss, sr = 0.0'f32
+    sampleSoilObs(w.grid, w.tanks[i].pos.x, w.tanks[i].pos.z, sh, ss, sr)
+    let fwd = rotVec(w.tanks[i].q, v3(1.0'f32, 0.0'f32, 0.0'f32))
+    let hy = float32(arctan2(float64(-fwd.z), float64(fwd.x)))
+    w.tanks[i].pos.y = max(w.tanks[i].pos.y + 0.7'f32, sh + 1.25'f32)
+    w.tanks[i].q = Quat(x: 0.0'f32, y: float32(sin(float64(hy) * 0.5)), z: 0.0'f32, w: float32(cos(float64(hy) * 0.5)))
+    w.tanks[i].angVel = v3(0.0'f32, 0.0'f32, 0.0'f32)
+    w.tanks[i].flipped = false
+  stepTank3D(w.grid, w.tanks[i], lCmd, rCmd, w.carvedTotal, w.maxRut)
+  let dYaw = toF32(angleDiff(aimYaw, Radians(w.turretYaw[i])))
+  w.turretYaw[i] += clampF(dYaw, -3.2'f32 * Dt, 3.2'f32 * Dt)
+  w.recoil[i] = max(0.0'f32, w.recoil[i] - Dt * 3.2'f32)
+  if w.fireCd[i] > 0: w.fireCd[i] -= 1'i32
+  if (inp.flags and 1'u8) != 0'u8 and w.fireCd[i] == 0:
+    fireTankShell(w, i, curFrame, audioQ)
+  if int(w.gateIdx[i]) < TotalGates:
+    let cp = int(w.gateIdx[i]) mod NumCps
+    let gx = Checkpoints[cp][0] - w.tanks[i].pos.x
+    let gz = Checkpoints[cp][1] - w.tanks[i].pos.z
+    if gx*gx + gz*gz < GateRadius * GateRadius:
+      w.gateIdx[i] += 1'i32
+
+proc resolveTankBumperCollision(w: var ClientWorld) =
+  let dx = w.tanks[1].pos.x - w.tanks[0].pos.x
+  let dz = w.tanks[1].pos.z - w.tanks[0].pos.z
+  let d = float32(sqrt(float64(dx*dx + dz*dz)))
+  if d <= 1e-4'f32 or d >= 3.1'f32: return
+  w.hits += 1'i32
+  let nx = dx / d
+  let nz = dz / d
+  let pen = (3.1'f32 - d) * 0.5'f32
+  w.tanks[0].pos.x -= nx * pen; w.tanks[0].pos.z -= nz * pen
+  w.tanks[1].pos.x += nx * pen; w.tanks[1].pos.z += nz * pen
+  let vn = (w.tanks[1].vel.x - w.tanks[0].vel.x) * nx + (w.tanks[1].vel.z - w.tanks[0].vel.z) * nz
+  if vn < 0.0'f32:
+    let imp = -vn * 0.65'f32
+    w.tanks[0].vel.x -= nx * imp; w.tanks[0].vel.z -= nz * imp
+    w.tanks[1].vel.x += nx * imp; w.tanks[1].vel.z += nz * imp
+
+proc applyHeImpact(w: var ClientWorld; sIdx: int; curFrame: SimFrame; audioQ: var AudioQueue) =
+  let sp = w.shells[sIdx].pos
+  blastCrater(w, sp.x, sp.z)
+  pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: w.shells[sIdx].owner, kind: evHeImpact, hitPos: sp, energy: 1.0'f32))
+  for ti in 0 ..< 2:
+    let tx = w.tanks[ti].pos.x - sp.x
+    let tz = w.tanks[ti].pos.z - sp.z
+    let td = float32(sqrt(float64(tx*tx + tz*tz)))
+    if td < 6.5'f32:
+      let k = (1.0'f32 - td / 6.5'f32) * 4.8'f32
+      let invD = if td > 0.2'f32: 1.0'f32 / td else: 0.0'f32
+      w.tanks[ti].vel.x += tx * invD * k
+      w.tanks[ti].vel.z += tz * invD * k
+      w.tanks[ti].vel.y += k * 0.65'f32
+  w.shells[sIdx].active = 0'u8
+
+proc shellHitTank(w: ClientWorld; sp: Vec3; owner: uint8): bool =
+  for ti in 0 ..< 2:
+    if uint8(ti) != owner:
+      let tx = sp.x - w.tanks[ti].pos.x
+      let tz = sp.z - w.tanks[ti].pos.z
+      if tx*tx + tz*tz < 2.4'f32 * 2.4'f32 and abs(sp.y - w.tanks[ti].pos.y) < 1.8'f32:
+        return true
+  result = false
+
+proc stepBallisticShells(w: var ClientWorld; curFrame: SimFrame; audioQ: var AudioQueue) =
+  for sIdx in 0 ..< MaxShells:
+    if w.shells[sIdx].active == 0'u8: continue
+    w.shells[sIdx].vel.y -= 14.5'f32 * Dt
+    w.shells[sIdx].pos = w.shells[sIdx].pos + w.shells[sIdx].vel * Dt
+    w.shells[sIdx].life -= 1'i32
+    let sp = w.shells[sIdx].pos
+    let oob = sp.x < 1.0'f32 or sp.x > float32(GridW - 2) or sp.z < 1.0'f32 or sp.z > float32(GridD - 2)
+    if oob or w.shells[sIdx].life <= 0:
+      w.shells[sIdx].active = 0'u8
+      continue
+    var gh, gs, gr = 0.0'f32
+    sampleSoilObs(w.grid, sp.x, sp.z, gh, gs, gr)
+    if sp.y <= gh + 0.1'f32 or shellHitTank(w, sp, w.shells[sIdx].owner):
+      applyHeImpact(w, sIdx, curFrame, audioQ)
+
 proc stepClientWorld*(w: var ClientWorld; inp0, inp1: NetInput;
                       audioQ: var AudioQueue; isResim: bool) =
   deterministicSim:
     let inps = [inp0, inp1]
     let curFrame = SimFrame(uint32(w.frame))
     for i in 0 ..< 2:
-      let lCmd = float32(inps[i].lCmdQ) * 0.001'f32
-      let rCmd = float32(inps[i].rCmdQ) * 0.001'f32
-      let aimYaw = Radians(float32(inps[i].aimYawQ) * 0.001'f32)
-      let wantFire = (inps[i].flags and 1'u8) != 0'u8
-      let wantUnflip = (inps[i].flags and 2'u8) != 0'u8
-
-      if wantUnflip:
-        var sh, ss, sr = 0.0'f32
-        sampleSoilObs(w.grid, w.tanks[i].pos.x, w.tanks[i].pos.z, sh, ss, sr)
-        let fwd = rotVec(w.tanks[i].q, v3(1.0'f32, 0.0'f32, 0.0'f32))
-        let hy = float32(arctan2(float64(-fwd.z), float64(fwd.x)))
-        w.tanks[i].pos.y = max(w.tanks[i].pos.y + 0.7'f32, sh + 1.25'f32)
-        w.tanks[i].q = Quat(x: 0.0'f32, y: float32(sin(float64(hy) * 0.5)), z: 0.0'f32, w: float32(cos(float64(hy) * 0.5)))
-        w.tanks[i].angVel = v3(0.0'f32, 0.0'f32, 0.0'f32)
-        w.tanks[i].flipped = false
-
-      stepTank3D(w.grid, w.tanks[i], lCmd, rCmd, w.carvedTotal, w.maxRut)
-
-      let dYaw = toF32(angleDiff(aimYaw, Radians(w.turretYaw[i])))
-      w.turretYaw[i] += clampF(dYaw, -3.2'f32 * Dt, 3.2'f32 * Dt)
-      w.recoil[i] = max(0.0'f32, w.recoil[i] - Dt * 3.2'f32)
-      if w.fireCd[i] > 0:
-        w.fireCd[i] -= 1'i32
-
-      if wantFire and w.fireCd[i] == 0:
-        w.fireCd[i] = 42'i32
-        w.recoil[i] = 1.0'f32
-        for sIdx in 0 ..< MaxShells:
-          if w.shells[sIdx].active == 0'u8:
-            let dy = w.turretYaw[i]
-            let dp = w.turretPitch[i]
-            let dir = v3(
-              float32(cos(float64(dy)) * cos(float64(dp))),
-              float32(sin(float64(dp))),
-              float32(-sin(float64(dy)) * cos(float64(dp)))
-            )
-            let pivot = w.tanks[i].pos + rotVec(w.tanks[i].q, v3(-0.15'f32, 0.72'f32, 0.0'f32))
-            let muzzle = pivot + dir * 2.8'f32
-            w.shells[sIdx].pos = muzzle
-            w.shells[sIdx].vel = dir * 34.0'f32 + w.tanks[i].vel * 0.35'f32
-            w.shells[sIdx].life = 84'i32
-            w.shells[sIdx].active = 1'u8
-            w.shells[sIdx].owner = uint8(i)
-            w.tanks[i].vel = w.tanks[i].vel - dir * 0.45'f32
-            pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: uint8(i), kind: evCannonFire, muzzlePos: muzzle))
-            break
-
-      if int(w.gateIdx[i]) < TotalGates:
-        let cp = int(w.gateIdx[i]) mod NumCps
-        let gx = Checkpoints[cp][0] - w.tanks[i].pos.x
-        let gz = Checkpoints[cp][1] - w.tanks[i].pos.z
-        if gx*gx + gz*gz < GateRadius * GateRadius:
-          w.gateIdx[i] += 1'i32
-
-    # Emit continuous track slip event for local tank telemetry/rumble
+      stepSingleTank(w, i, inps[i], curFrame, audioQ)
     if not isResim:
       for i in 0 ..< 2:
         let spd = float32(sqrt(float64(w.tanks[i].vel.x*w.tanks[i].vel.x + w.tanks[i].vel.z*w.tanks[i].vel.z)))
         let avgSpin = 0.5'f32 * (abs(w.tanks[i].leftSpin) + abs(w.tanks[i].rightSpin))
         let slip = clampF(abs(avgSpin - spd) / 14.5'f32, 0.0'f32, 1.0'f32)
         pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: uint8(i), kind: evTrackSlip, slip: slip, speed: spd))
-
-    # Deterministic tank-to-tank elastic bumper collision
-    let dx = w.tanks[1].pos.x - w.tanks[0].pos.x
-    let dz = w.tanks[1].pos.z - w.tanks[0].pos.z
-    let d = float32(sqrt(float64(dx*dx + dz*dz)))
-    if d > 1e-4'f32 and d < 3.1'f32:
-      w.hits += 1'i32
-      let nx = dx / d
-      let nz = dz / d
-      let pen = (3.1'f32 - d) * 0.5'f32
-      w.tanks[0].pos.x -= nx * pen
-      w.tanks[0].pos.z -= nz * pen
-      w.tanks[1].pos.x += nx * pen
-      w.tanks[1].pos.z += nz * pen
-      let rvx = w.tanks[1].vel.x - w.tanks[0].vel.x
-      let rvz = w.tanks[1].vel.z - w.tanks[0].vel.z
-      let vn = rvx * nx + rvz * nz
-      if vn < 0.0'f32:
-        let imp = -vn * 0.65'f32
-        w.tanks[0].vel.x -= nx * imp
-        w.tanks[0].vel.z -= nz * imp
-        w.tanks[1].vel.x += nx * imp
-        w.tanks[1].vel.z += nz * imp
-
-    # Deterministic ballistic HE cratering shells
-    for sIdx in 0 ..< MaxShells:
-      if w.shells[sIdx].active == 0'u8:
-        continue
-      w.shells[sIdx].vel.y -= 14.5'f32 * Dt
-      w.shells[sIdx].pos = w.shells[sIdx].pos + w.shells[sIdx].vel * Dt
-      w.shells[sIdx].life -= 1'i32
-      let sp = w.shells[sIdx].pos
-      if sp.x < 1.0'f32 or sp.x > float32(GridW - 2) or sp.z < 1.0'f32 or sp.z > float32(GridD - 2) or w.shells[sIdx].life <= 0:
-        w.shells[sIdx].active = 0'u8
-        continue
-      var gh, gs, gr = 0.0'f32
-      sampleSoilObs(w.grid, sp.x, sp.z, gh, gs, gr)
-      var hit = sp.y <= gh + 0.1'f32
-      if not hit:
-        for ti in 0 ..< 2:
-          if uint8(ti) != w.shells[sIdx].owner:
-            let tx = sp.x - w.tanks[ti].pos.x
-            let tz = sp.z - w.tanks[ti].pos.z
-            if tx*tx + tz*tz < 2.4'f32 * 2.4'f32 and abs(sp.y - w.tanks[ti].pos.y) < 1.8'f32:
-              hit = true
-      if hit:
-        blastCrater(w, sp.x, sp.z)
-        pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: w.shells[sIdx].owner, kind: evHeImpact, hitPos: sp, energy: 1.0'f32))
-        for ti in 0 ..< 2:
-          let tx = w.tanks[ti].pos.x - sp.x
-          let tz = w.tanks[ti].pos.z - sp.z
-          let td = float32(sqrt(float64(tx*tx + tz*tz)))
-          if td < 6.5'f32:
-            let k = (1.0'f32 - td / 6.5'f32) * 4.8'f32
-            let invD = if td > 0.2'f32: 1.0'f32 / td else: 0.0'f32
-            w.tanks[ti].vel.x += tx * invD * k
-            w.tanks[ti].vel.z += tz * invD * k
-            w.tanks[ti].vel.y += k * 0.65'f32
-        w.shells[sIdx].active = 0'u8
-
+    resolveTankBumperCollision(w)
+    stepBallisticShells(w, curFrame, audioQ)
     w.frame += 1'i32
 
 # --- SimBackend Concept Conformance for ClientWorld ------------------------

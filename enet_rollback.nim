@@ -203,62 +203,42 @@ proc stepWorld*(w: var WorldState; inA, inB: TankInput): bool =
 func sameInput(a, b: TankInput): bool {.inline.} =
   a.left == b.left and a.right == b.right
 
+const
+  SlalomA: array[8, array[2, int]] = [
+    [8, -14], [-10, 12], [6, 6], [-25, -15], [10, -20], [-18, 14], [4, -8], [-12, -4]
+  ]
+  SlalomB: array[7, array[2, int]] = [
+    [-16, 10], [14, -18], [-28, -20], [12, 8], [-8, -24], [16, -6], [-10, 16]
+  ]
+
+func baseCmdA(phase: int): array[2, int] {.inline.} =
+  if phase < 55: [92, 80]
+  elif phase < 105: [88, 32]
+  elif phase < 155: [78, 94]
+  elif phase < 195: [95, 40]
+  else: [45, 90]
+
+func baseCmdB(phase: int): array[2, int] {.inline.} =
+  if phase < 50: [82, 96]
+  elif phase < 110: [94, 38]
+  elif phase < 160: [86, 88]
+  elif phase < 205: [42, 92]
+  else: [90, 48]
+
+func clampI(x, lo, hi: int): int {.inline.} =
+  if x < lo: lo elif x > hi: hi else: x
+
 proc scriptInput(peerId: int32; frame: int32): TankInput =
   # Quantized throttle/steering script changing every 5-8 frames so delayed/dropped
   # remote inputs trigger realistic GGPO mispredictions and crossing tracks.
   let f = int(frame)
   let phase = f mod 240
-  var baseL, baseR: int
-  if peerId == 0:
-    # Tank A: aggressive oval + slalom + braking bursts
-    if phase < 55:
-      baseL = 92; baseR = 80
-    elif phase < 105:
-      baseL = 88; baseR = 32
-    elif phase < 155:
-      baseL = 78; baseR = 94
-    elif phase < 195:
-      baseL = 95; baseR = 40
-    else:
-      baseL = 45; baseR = 90
-    # Add frequent 6-frame slalom modulation
-    let seg = (f div 6) mod 8
-    case seg
-    of 0: baseL += 8; baseR -= 14
-    of 1: baseL -= 10; baseR += 12
-    of 2: baseL += 6; baseR += 6
-    of 3: baseL -= 25; baseR -= 15   # brake pulse
-    of 4: baseL += 10; baseR -= 20
-    of 5: baseL -= 18; baseR += 14
-    of 6: baseL += 4; baseR -= 8
-    else: baseL -= 12; baseR -= 4
-  else:
-    # Tank B: counter-weaving line that crosses Tank A's path & ruts
-    if phase < 50:
-      baseL = 82; baseR = 96
-    elif phase < 110:
-      baseL = 94; baseR = 38
-    elif phase < 160:
-      baseL = 86; baseR = 88
-    elif phase < 205:
-      baseL = 42; baseR = 92
-    else:
-      baseL = 90; baseR = 48
-    let seg = (f div 5) mod 7
-    case seg
-    of 0: baseL -= 16; baseR += 10
-    of 1: baseL += 14; baseR -= 18
-    of 2: baseL -= 28; baseR -= 20   # hard brake / drift
-    of 3: baseL += 12; baseR += 8
-    of 4: baseL -= 8; baseR -= 24
-    of 5: baseL += 16; baseR -= 6
-    else: baseL -= 10; baseR += 16
-
-  if baseL < -100: baseL = -100
-  if baseL > 100: baseL = 100
-  if baseR < -100: baseR = -100
-  if baseR > 100: baseR = 100
-  result = TankInput(left: int8(baseL), right: int8(baseR))
+  let base = if peerId == 0: baseCmdA(phase) else: baseCmdB(phase)
+  let delta = if peerId == 0: SlalomA[(f div 6) mod 8] else: SlalomB[(f div 5) mod 7]
+  result = TankInput(
+    left: int8(clampI(base[0] + delta[0], -100, 100)),
+    right: int8(clampI(base[1] + delta[1], -100, 100))
+  )
 
 # --- Peer rollback engine & ENet transport ---------------------------------
 
@@ -451,111 +431,66 @@ proc advanceLocalFrame(p: var PeerNode; tick: int32) =
 
 # --- Main 2-peer loopback UDP ENet test & micro-benchmarks -----------------
 
-proc runTest() =
-  echo "=== Stress Test #3: ENet UDP + Deterministic memcpy Rollback (Nimony 6.0.0) ==="
-  when defined(nimNativeBackend):
-    echo "Backend: Nimony Native (arkham/nifasm + -d:useLibc)"
-  else:
-    echo "Backend: Nimony C (gcc)"
+type
+  LoopbackPair = object
+    hostA, hostB: ptr ENetHost
+    peerAtoB, peerBtoA: ptr ENetPeer
 
-  echo "sizeof(SoilGrid)   = ", sizeof(SoilGrid), " bytes"
-  echo "sizeof(Tank3D)     = ", sizeof(Tank3D), " bytes"
-  echo "sizeof(WorldState) = ", sizeof(WorldState), " bytes (flat, pointer-free value type)"
-  echo "sizeof(InputPacket)= ", sizeof(InputPacket), " bytes (10-frame GGPO redundant history)"
-  echo "Ring buffer size   = ", RingSize, " snapshots (", RingSize * sizeof(WorldState), " bytes per peer)"
-
-  doAssert enet_initialize() == 0, "enet_initialize failed"
-  let ver = enet_linked_version()
-  echo "ENet linked version= ", (ver shr 16) and 0xFF'u32, ".", (ver shr 8) and 0xFF'u32, ".", ver and 0xFF'u32
-
-  # Create 2 real ENet UDP hosts on 127.0.0.1 loopback ports
-  var addrA = default(ENetAddress)
-  var addrB = default(ENetAddress)
+proc connectLoopbackHosts(): LoopbackPair =
+  var addrA, addrB = default(ENetAddress)
   doAssert enet_address_set_host(addr addrA, "127.0.0.1") == 0
   addrA.port = PortA
   doAssert enet_address_set_host(addr addrB, "127.0.0.1") == 0
   addrB.port = PortB
-
   let hostA = enet_host_create(addr addrA, 2'u, 2'u, 0'u32, 0'u32)
   let hostB = enet_host_create(addr addrB, 2'u, 2'u, 0'u32, 0'u32)
   doAssert hostA != nil and hostB != nil, "Failed to create ENet loopback hosts"
-
-  # Perform real ENet UDP handshake (Peer A -> Peer B)
   let peerAtoB = enet_host_connect(hostA, addr addrB, 2'u, 0'u32)
   doAssert peerAtoB != nil, "enet_host_connect failed"
-
   var peerBtoA: nil ptr ENetPeer = nil
-  var connA = false
-  var connB = false
+  var connA, connB = false
   var ev = default(ENetEvent)
-  for attempt in 0 ..< 200:
-    if enet_host_service(hostA, addr ev, 2'u32) > 0:
-      if ev.`type` == ENET_EVENT_TYPE_CONNECT:
-        connA = true
-    if enet_host_service(hostB, addr ev, 2'u32) > 0:
-      if ev.`type` == ENET_EVENT_TYPE_CONNECT:
-        peerBtoA = ev.peer
-        connB = true
-    if connA and connB:
-      break
+  for _ in 0 ..< 200:
+    if enet_host_service(hostA, addr ev, 2'u32) > 0 and ev.`type` == ENET_EVENT_TYPE_CONNECT:
+      connA = true
+    if enet_host_service(hostB, addr ev, 2'u32) > 0 and ev.`type` == ENET_EVENT_TYPE_CONNECT:
+      peerBtoA = ev.peer; connB = true
+    if connA and connB: break
   doAssert connA and connB and peerBtoA != nil, "ENet loopback UDP handshake failed"
-  let peerBtoANonNil = cast[ptr ENetPeer](peerBtoA)
   echo "ENet UDP handshake : CONNECTED (127.0.0.1:", PortA, " <-> 127.0.0.1:", PortB, ")"
+  LoopbackPair(hostA: hostA, hostB: hostB, peerAtoB: peerAtoB, peerBtoA: cast[ptr ENetPeer](peerBtoA))
 
-  # Record baseline ENet wire bytes after handshake (C backend reads ENetHost struct fields)
-  when not defined(nimNativeBackend):
-    let sentBaseA = enetHostSentBytes(hostA)
-    let sentBaseB = enetHostSentBytes(hostB)
-    let recvBaseA = enetHostRecvBytes(hostA)
-    let recvBaseB = enetHostRecvBytes(hostB)
-
-  # Heap-allocate PeerNodes (each has a 16-slot WorldState ring buffer = ~800 KB)
-  let peerA = cast[ptr PeerNode](alloc0(sizeof(PeerNode)))
-  let peerB = cast[ptr PeerNode](alloc0(sizeof(PeerNode)))
-  initPeer(peerA[], 0'i32, hostA, peerAtoB, 0xA11CE5EED1234567'u64)
-  initPeer(peerB[], 1'i32, hostB, peerBtoANonNil, 0xB0B5EED765432109'u64)
-
-  # Run 600 simulation frames + settle ticks until all delayed packets arrive & confirm
+proc runLoopbackMatch(peerA, peerB: ptr PeerNode; settleTicks: var int32): float64 =
   let tRunStart = getMonoTime().ticks
   var tick = 0'i32
-  var settleTicks = 0'i32
+  settleTicks = 0'i32
   while peerA.confirmedFrame < int32(TotalFrames) or peerB.confirmedFrame < int32(TotalFrames):
-    # 1. Flush any delayed outbound packets due on this tick over real ENet UDP sockets
     flushDueOutbound(peerA[], tick)
     flushDueOutbound(peerB[], tick)
-
-    # 2. Drain real UDP receives and trigger GGPO rollback + re-sim on misprediction
     let svcTimeout = if tick >= int32(TotalFrames): 1'u32 else: 0'u32
     drainIncomingAndRollback(peerA[], svcTimeout)
     drainIncomingAndRollback(peerB[], svcTimeout)
-
-    # 3. Advance local simulation up to TotalFrames (600)
     if tick < int32(TotalFrames):
       advanceLocalFrame(peerA[], tick)
       advanceLocalFrame(peerB[], tick)
     else:
       settleTicks += 1'i32
-      # Tail redundancy: if the final frame's packet was dropped, resend tail history
       if settleTicks == 4'i32 or settleTicks == 8'i32:
         if peerB.confirmedFrame < int32(TotalFrames):
           enqueueOutboundPacket(peerA[], tick, int32(TotalFrames - 1), forceNoDrop = true)
         if peerA.confirmedFrame < int32(TotalFrames):
           enqueueOutboundPacket(peerB[], tick, int32(TotalFrames - 1), forceNoDrop = true)
       doAssert settleTicks < 60'i32, "Timed out waiting for final frames to settle!"
-
     tick += 1'i32
+  float64(getMonoTime().ticks - tRunStart) / 1_000_000.0
 
-  let runWallMs = float64(getMonoTime().ticks - tRunStart) / 1_000_000.0
-
-  # Run lockstep ground-truth reference (0 latency, 0 rollback)
+proc verifyBitExactDeterminism(peerA, peerB: ptr PeerNode; runWallMs: float64; settleTicks: int32): bool =
   let refWorld = cast[ptr WorldState](alloc0(sizeof(WorldState)))
   initWorld(refWorld[])
   var collisionFrames = 0'i32
   for f in 0 ..< TotalFrames:
     if stepWorld(refWorld[], scriptInput(0'i32, int32(f)), scriptInput(1'i32, int32(f))):
       collisionFrames += 1'i32
-
-  # Compute bit-exact hashes over raw sizeof(WorldState) bytes
   let fnvA = fnv1a64(addr peerA.world, sizeof(WorldState))
   let fnvB = fnv1a64(addr peerB.world, sizeof(WorldState))
   let fnvR = fnv1a64(addr refWorld[], sizeof(WorldState))
@@ -564,16 +499,14 @@ proc runTest() =
   let crcR = crc64Ecma(addr refWorld[], sizeof(WorldState))
   let diffAB = countDiffBytes(addr peerA.world, addr peerB.world, sizeof(WorldState))
   let diffAR = countDiffBytes(addr peerA.world, addr refWorld[], sizeof(WorldState))
-
   echo ""
   echo "--- Bit-Exact Determinism Verification (Frame ", peerA.world.frame, ") ---"
   echo "Peer A FNV-1a64    = 0x", toHex64(fnvA), " | CRC64 = 0x", toHex64(crcA)
   echo "Peer B FNV-1a64    = 0x", toHex64(fnvB), " | CRC64 = 0x", toHex64(crcB)
   echo "Ref    FNV-1a64    = 0x", toHex64(fnvR), " | CRC64 = 0x", toHex64(crcR)
   echo "Raw byte diffs     = A vs B: ", diffAB, " bytes | A vs Ref: ", diffAR, " bytes"
-  let exactMatch = (fnvA == fnvB) and (fnvA == fnvR) and (crcA == crcB) and (diffAB == 0) and (diffAR == 0)
-  echo "BIT-EXACT MATCH    = ", (if exactMatch: "PASS (hashA == hashB == hashRef)" else: "FAIL")
-
+  result = (fnvA == fnvB) and (fnvA == fnvR) and (crcA == crcB) and (diffAB == 0) and (diffAR == 0)
+  echo "BIT-EXACT MATCH    = ", (if result: "PASS (hashA == hashB == hashRef)" else: "FAIL")
   echo ""
   echo "--- Simulation & Physics Summary (600 frames = 20.0s @ 30 Hz) ---"
   echo "Wall clock (sim+net)= ", fmt2(runWallMs), " ms (settle ticks=", settleTicks, ")"
@@ -581,8 +514,10 @@ proc runTest() =
   echo "Tank B final pos   = (", fmt2(peerA.world.tankB.pos.x), ", ", fmt2(peerA.world.tankB.pos.y), ", ", fmt2(peerA.world.tankB.pos.z), ")"
   echo "Shared soil carved = ", fmt2(peerA.world.carvedTotal), " m3 | maxRut = ", fmt2(peerA.world.maxRut), " m"
   echo "Tank-to-tank hits  = ", collisionFrames, " collision frames"
+  dealloc(refWorld)
 
-  # Rollback & Network Stats
+proc printRollbackWireMetrics(peerA, peerB: ptr PeerNode; lp: LoopbackPair;
+                              sentBaseA, sentBaseB, recvBaseA, recvBaseB: uint32) =
   let totalRollbacks = peerA.rollbacks + peerB.rollbacks
   let totalResim = peerA.totalResimFrames + peerB.totalResimFrames
   let maxDepth = max(peerA.maxRollbackDepth, peerB.maxRollbackDepth)
@@ -593,10 +528,8 @@ proc runTest() =
                     else: 0.0
   let avgDelayA = float64(peerA.delayFramesSum) / float64(max(1'i64, peerA.delaySamples))
   let avgDelayB = float64(peerB.delayFramesSum) / float64(max(1'i64, peerB.delaySamples))
-
   let payloadBwA = float64(peerA.payloadBytesSent) / SimDurationSec
   let payloadBwB = float64(peerB.payloadBytesSent) / SimDurationSec
-
   echo ""
   echo "--- Rollback & ENet Loopback Wire Metrics ---"
   echo "Peer A rollbacks   = ", peerA.rollbacks, " (max depth=", peerA.maxRollbackDepth, ", resim frames=", peerA.totalResimFrames, ")"
@@ -610,29 +543,30 @@ proc runTest() =
        " avgDelay=", fmt2(avgDelayB), " frames (", fmt2(avgDelayB * 1000.0 / SimHz), " ms)"
   echo "Payload bandwidth  = A: ", fmt2(payloadBwA), " B/s | B: ", fmt2(payloadBwB), " B/s (avg ", fmt2((payloadBwA + payloadBwB) * 0.5), " B/s per peer)"
   when not defined(nimNativeBackend):
-    let enetWireSentA = enetHostSentBytes(hostA) - sentBaseA
-    let enetWireSentB = enetHostSentBytes(hostB) - sentBaseB
-    let enetWireRecvA = enetHostRecvBytes(hostA) - recvBaseA
-    let enetWireRecvB = enetHostRecvBytes(hostB) - recvBaseB
+    let enetWireSentA = enetHostSentBytes(lp.hostA) - sentBaseA
+    let enetWireSentB = enetHostSentBytes(lp.hostB) - sentBaseB
+    let enetWireRecvA = enetHostRecvBytes(lp.hostA) - recvBaseA
+    let enetWireRecvB = enetHostRecvBytes(lp.hostB) - recvBaseB
     let wireBwA = float64(enetWireSentA) / SimDurationSec
     let wireBwB = float64(enetWireSentB) / SimDurationSec
     echo "ENet UDP wire bytes= A sent ", enetWireSentA, " B (recv ", enetWireRecvA, " B) | B sent ", enetWireSentB, " B (recv ", enetWireRecvB, " B)"
     echo "ENet wire bandwidth= A: ", fmt2(wireBwA), " B/s | B: ", fmt2(wireBwB), " B/s (avg ", fmt2((wireBwA + wireBwB) * 0.5), " B/s per peer)"
   else:
-    # ENetHeader(4B) + ENetProtocolSendUnsequenced(8B) = 12B ENet framing per unsequenced packet
+    discard lp; discard sentBaseA; discard sentBaseB; discard recvBaseA; discard recvBaseB
     let estWireA = float64(peerA.payloadBytesSent + int64(peerA.pktsSentWire) * 12) / SimDurationSec
     let estWireB = float64(peerB.payloadBytesSent + int64(peerB.pktsSentWire) * 12) / SimDurationSec
-    echo "Est ENet wire BW   = A: ", fmt2(estWireA), " B/s | B: ", fmt2(estWireB), " B/s (avg ", fmt2((estWireA + estWireB) * 0.5), " B/s; ENetHost.totalSentData unavailable on native incompleteStruct)"
+    echo "Est ENet wire BW   = A: ", fmt2(estWireA), " B/s | B: ", fmt2(estWireB), " B/s (avg ", fmt2((estWireA + estWireB) * 0.5), " B/s)"
   echo "Live snapshot avg  = ", fmt2(liveSnapAvgUs), " us/copy | live rollback avg = ", fmt2(liveRbAvgUs), " us/rollback"
 
-  # --- Warm Micro-Benchmarks: memcpy snapshot & 8-frame rollback re-sim ---
+proc runWarmMicroBenchmarks(srcWorld: ptr WorldState) =
   const SnapIters = 20000
   const Rb8Iters = 2000
   let benchDst = cast[ptr WorldState](alloc0(sizeof(WorldState)))
   let benchRing = cast[ptr array[8, WorldState]](alloc0(sizeof(WorldState) * 8))
-  copyMem(benchDst, addr peerA.world, sizeof(WorldState))
+  let baseSnap = cast[ptr WorldState](alloc0(sizeof(WorldState)))
+  copyMem(benchDst, srcWorld, sizeof(WorldState))
+  copyMem(baseSnap, srcWorld, sizeof(WorldState))
 
-  # 1. Benchmark memcpy snapshot of WorldState
   let tSnap0 = getMonoTime().ticks
   var snapChecksum = 0'u64
   for i in 0 ..< SnapIters:
@@ -643,41 +577,56 @@ proc runTest() =
   let snapAvgUs = float64(tSnapNs) / float64(SnapIters) / 1000.0
   let snapGBs = (float64(sizeof(WorldState)) * float64(SnapIters)) / float64(tSnapNs)
 
-  # 2. Benchmark 8-frame rollback: 1 memcpy restore + 8 stepWorld + 7 snapshot memcpy updates
-  let baseSnap = cast[ptr WorldState](alloc0(sizeof(WorldState)))
-  copyMem(baseSnap, addr peerA.world, sizeof(WorldState))
   let tRb0 = getMonoTime().ticks
   var rbSink = 0.0'f32
   for i in 0 ..< Rb8Iters:
     copyMem(benchDst, baseSnap, sizeof(WorldState))
     for k in 0 ..< 8:
-      if k > 0:
-        copyMem(addr benchRing[][k], benchDst, sizeof(WorldState))
+      if k > 0: copyMem(addr benchRing[][k], benchDst, sizeof(WorldState))
       let f = int32(300 + k)
       discard stepWorld(benchDst[], scriptInput(0'i32, f), scriptInput(1'i32, f))
     rbSink += benchDst.carvedTotal
-  let tRbNs = getMonoTime().ticks - tRb0
-  let rb8AvgUs = float64(tRbNs) / float64(Rb8Iters) / 1000.0
-  let rb8PctBudget = (rb8AvgUs / 33333.33) * 100.0
-
+  let rb8AvgUs = float64(getMonoTime().ticks - tRb0) / float64(Rb8Iters) / 1000.0
   echo ""
   echo "--- Micro-Benchmarks (Warm Cache, Deformed Frame-600 WorldState) ---"
   echo "memcpy snapshot (", sizeof(WorldState), " B) x", SnapIters, " = ", fmt2(snapAvgUs), " us/copy (", fmt2(snapGBs), " GB/s) [sink=", snapChecksum, "]"
-  echo "8-frame rollback re-sim x", Rb8Iters, " = ", fmt2(rb8AvgUs), " us/rollback (", fmt2(rb8PctBudget), "% of 33.33ms 30Hz frame budget) [sink=", fmt2(rbSink), "]"
+  echo "8-frame rollback re-sim x", Rb8Iters, " = ", fmt2(rb8AvgUs), " us/rollback (", fmt2((rb8AvgUs / 33333.33) * 100.0), "% of 33.33ms 30Hz frame budget) [sink=", fmt2(rbSink), "]"
+  dealloc(baseSnap); dealloc(benchRing); dealloc(benchDst)
 
-  # Clean shutdown
-  dealloc(baseSnap)
-  dealloc(benchRing)
-  dealloc(benchDst)
-  dealloc(refWorld)
-  dealloc(peerA)
-  dealloc(peerB)
-  enet_peer_reset(peerAtoB)
-  enet_peer_reset(peerBtoANonNil)
-  enet_host_destroy(hostA)
-  enet_host_destroy(hostB)
+proc runTest() =
+  echo "=== Stress Test #3: ENet UDP + Deterministic memcpy Rollback (Nimony 6.0.0) ==="
+  when defined(nimNativeBackend): echo "Backend: Nimony Native (arkham/nifasm + -d:useLibc)"
+  else: echo "Backend: Nimony C (gcc)"
+  echo "sizeof(SoilGrid)   = ", sizeof(SoilGrid), " bytes"
+  echo "sizeof(Tank3D)     = ", sizeof(Tank3D), " bytes"
+  echo "sizeof(WorldState) = ", sizeof(WorldState), " bytes (flat, pointer-free value type)"
+  echo "sizeof(InputPacket)= ", sizeof(InputPacket), " bytes (10-frame GGPO redundant history)"
+  echo "Ring buffer size   = ", RingSize, " snapshots (", RingSize * sizeof(WorldState), " bytes per peer)"
+
+  doAssert enet_initialize() == 0, "enet_initialize failed"
+  let ver = enet_linked_version()
+  echo "ENet linked version= ", (ver shr 16) and 0xFF'u32, ".", (ver shr 8) and 0xFF'u32, ".", ver and 0xFF'u32
+  let lp = connectLoopbackHosts()
+  var sentBaseA, sentBaseB, recvBaseA, recvBaseB = 0'u32
+  when not defined(nimNativeBackend):
+    sentBaseA = enetHostSentBytes(lp.hostA); sentBaseB = enetHostSentBytes(lp.hostB)
+    recvBaseA = enetHostRecvBytes(lp.hostA); recvBaseB = enetHostRecvBytes(lp.hostB)
+
+  let peerA = cast[ptr PeerNode](alloc0(sizeof(PeerNode)))
+  let peerB = cast[ptr PeerNode](alloc0(sizeof(PeerNode)))
+  initPeer(peerA[], 0'i32, lp.hostA, lp.peerAtoB, 0xA11CE5EED1234567'u64)
+  initPeer(peerB[], 1'i32, lp.hostB, lp.peerBtoA, 0xB0B5EED765432109'u64)
+
+  var settleTicks = 0'i32
+  let runWallMs = runLoopbackMatch(peerA, peerB, settleTicks)
+  let exactMatch = verifyBitExactDeterminism(peerA, peerB, runWallMs, settleTicks)
+  printRollbackWireMetrics(peerA, peerB, lp, sentBaseA, sentBaseB, recvBaseA, recvBaseB)
+  runWarmMicroBenchmarks(addr peerA.world)
+
+  dealloc(peerA); dealloc(peerB)
+  enet_peer_reset(lp.peerAtoB); enet_peer_reset(lp.peerBtoA)
+  enet_host_destroy(lp.hostA); enet_host_destroy(lp.hostB)
   enet_deinitialize()
-
   doAssert exactMatch, "Bit-exact determinism check FAILED!"
 
 runTest()
