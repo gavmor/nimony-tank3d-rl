@@ -179,3 +179,76 @@ proc decideDuelInput*(pol: PpoPolicy; bot: ScriptedBotPolicy;
   let yaw = Radians(float32(arctan2(float64(-(Checkpoints[cp][1] - me.pos.z)),
                                     float64(Checkpoints[cp][0] - me.pos.x))))
   packInput(a2[0], a2[1], yaw, false, false, false)
+
+# --- Host Experiment Hooks (Phase 3 PPO Evaluation) ------------------------
+
+type
+  PolicyWeights* = PpoPolicy
+
+proc loadPolicyWeights*(path: string): PolicyWeights {.inline.} =
+  loadPpoPolicy(path)
+
+func unitDirDistXZ(pos: Vec3; tx, tz: float32; dirOut: var Vec3; distOut: var float32) {.inline.} =
+  let dx = tx - pos.x
+  let dz = tz - pos.z
+  distOut = float32(sqrt(float64(dx * dx + dz * dz)))
+  let inv = if distOut > 1e-4'f32: 1.0'f32 / distOut else: 0.0'f32
+  dirOut = v3(dx * inv, 0.0'f32, dz * inv)
+
+proc fillRaceSoilObs(g: SoilGrid; pos, fwd: Vec3; obs: var array[DuelObsDim, float32]) =
+  var hfx = fwd.x
+  var hfz = fwd.z
+  let hfl = float32(sqrt(float64(hfx * hfx + hfz * hfz)))
+  if hfl > 1e-4'f32:
+    hfx /= hfl; hfz /= hfl
+  else:
+    hfx = 1.0'f32; hfz = 0.0'f32
+  let hrx = -hfz
+  let hrz = hfx
+  var baseH, baseS, baseR = 0.0'f32
+  sampleSoilObs(g, pos.x, pos.z, baseH, baseS, baseR)
+  let latOffs: array[3, float32] = [-4.2'f32, 0.0'f32, 4.2'f32]
+  for j in 0 ..< 3:
+    var sh, ss, sr = 0.0'f32
+    sampleSoilObs(g, pos.x + hfx * 6.5'f32 + hrx * latOffs[j],
+                  pos.z + hfz * 6.5'f32 + hrz * latOffs[j], sh, ss, sr)
+    obs[11 + j] = ss
+    obs[14 + j] = clampF(sr * 1.6'f32, 0.0'f32, 2.0'f32)
+    sampleSoilObs(g, pos.x + hfx * 11.5'f32 + hrx * (latOffs[j] * 1.35'f32),
+                  pos.z + hfz * 11.5'f32 + hrz * (latOffs[j] * 1.35'f32), sh, ss, sr)
+    obs[17 + j] = clampF((sh - baseH) * 0.45'f32, -2.0'f32, 2.0'f32)
+
+proc buildRaceObs*(g: SoilGrid; t: Tank3D; wpX, wpZ, nextX, nextZ: float32;
+                   obs: var array[DuelObsDim, float32]) =
+  ## Builds the 21-dim tank3d_core observation for arbitrary waypoints (zero-padded to 28 for PPO2).
+  obs = default(array[DuelObsDim, float32])
+  let fwd = rotVec(t.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
+  let up = rotVec(t.q, v3(0.0'f32, 1.0'f32, 0.0'f32))
+  let right = rotVec(t.q, v3(0.0'f32, 0.0'f32, 1.0'f32))
+  var dir0, dir1 = v3(0.0'f32, 0.0'f32, 0.0'f32)
+  var d0, d1 = 0.0'f32
+  unitDirDistXZ(t.pos, wpX, wpZ, dir0, d0)
+  unitDirDistXZ(t.pos, nextX, nextZ, dir1, d1)
+  obs[0] = clampF(dot(t.vel, fwd) / 11.0'f32, -2.0'f32, 2.0'f32)
+  obs[1] = clampF(dot(t.vel, right) / 6.0'f32, -2.0'f32, 2.0'f32)
+  obs[2] = clampF(dot(t.vel, up) / 6.0'f32, -2.0'f32, 2.0'f32)
+  obs[3] = fwd.y
+  obs[4] = right.y
+  obs[5] = clampF(dot(t.angVel, up) / 2.2'f32, -2.0'f32, 2.0'f32)
+  obs[6] = dot(dir0, fwd)
+  obs[7] = dot(dir0, right)
+  obs[8] = clampF(d0 / 35.0'f32, 0.0'f32, 1.5'f32)
+  obs[9] = dot(dir1, fwd)
+  obs[10] = dot(dir1, right)
+  fillRaceSoilObs(g, t.pos, fwd, obs)
+  obs[20] = clampF(t.bellyDrag * 2.0'f32, 0.0'f32, 2.0'f32)
+
+proc inferDeterministic*(pol: PolicyWeights; obs: array[DuelObsDim, float32]): array[ActDim, float32] =
+  ## Deterministic greedy track-velocity inference (m/s) for both solo (21D) and PPO2 (28D) weights.
+  const MaxTrackSpeed = 14.5'f32
+  result = default(array[ActDim, float32])
+  if not pol.loaded or pol.hid <= 0: return
+  var raw = default(array[DuelActDim, float32])
+  forwardActorRaw(pol, obs, raw)
+  result = [raw[0] * MaxTrackSpeed, raw[1] * MaxTrackSpeed]
+

@@ -1,6 +1,7 @@
 # Shared 3D 6-DOF Tracked Tank + Multi-Lap Deformable Soil Physics Core
 # Used by both the C-ABI shared library (tank3d_vec_env.nim) and pure-Nimony PPO (train_ppo.nim).
 
+{.plugin: "plugins/check_sim_purity".}
 {.passC: "-ffp-contract=off".}
 
 import std / math
@@ -57,6 +58,7 @@ type
     bellyDragScale*: float32
     craterRadius*: float32
     craterDepth*: float32
+    asymptoticCompaction*: bool
 
   Tank3D* = object
     pos*: Vec3
@@ -77,7 +79,19 @@ const
     mudDragScale: 1.0'f32,
     bellyDragScale: 1.0'f32,
     craterRadius: 3.2'f32,
-    craterDepth: 0.75'f32
+    craterDepth: 0.75'f32,
+    asymptoticCompaction: false
+  )
+
+  SoftStripSoilParams* = SoilParams(
+    sinkageRate: 0.024'f32,
+    bermRatio: 0.18'f32,
+    thixotropy: 0.22'f32,
+    mudDragScale: 1.0'f32,
+    bellyDragScale: 1.0'f32,
+    craterRadius: 3.2'f32,
+    craterDepth: 0.75'f32,
+    asymptoticCompaction: true
   )
 
 func defaultSoilParams*(): SoilParams {.inline.} =
@@ -307,6 +321,24 @@ proc depositRutBerm(g: var SoilGrid; ix, iz: int;
     g.height[cellIdx(ix, iz + 1)] += berm
     g.height[cellIdx(ix, iz - 1)] += berm
 
+func computeRutDelta(soft, curDepth, maxDepth, rutDepth, loadN, slipSpeed: float32;
+                     sp: SoilParams): float32 {.inline.} =
+  let pressureTerm = clampF(loadN / 11000.0'f32, 0.0'f32, 2.0'f32)
+  let slipTerm = 0.40'f32 + clampF(slipSpeed * 0.22'f32, 0.0'f32, 2.2'f32)
+  if sp.asymptoticCompaction:
+    let rate = clampF(soft * soft * pressureTerm * slipTerm * (sp.sinkageRate * 14.0'f32), 0.0'f32, 0.45'f32)
+    result = (maxDepth - curDepth) * rate
+  else:
+    let churnBoost = 1.0'f32 + min(rutDepth * 0.85'f32, 0.95'f32)
+    result = soft * soft * pressureTerm * slipTerm * churnBoost * sp.sinkageRate
+
+proc applySoilThixotropy(g: var SoilGrid; idx: int; delta: float32; sp: SoilParams) {.inline.} =
+  if sp.asymptoticCompaction:
+    if g.softness[idx] > 0.55'f32:
+      g.softness[idx] = min(0.85'f32, g.softness[idx] + delta * sp.thixotropy * 0.5'f32)
+  elif g.softness[idx] > 0.45'f32:
+    g.softness[idx] = min(0.98'f32, g.softness[idx] + delta * sp.thixotropy)
+
 proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
                         loadN, slipSpeed, soft: float32;
                         sideDirX, sideDirZ: float32;
@@ -318,15 +350,13 @@ proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
     return
 
   let idx = cellIdx(ix, iz)
-  let maxDepth = 0.25'f32 + soft * 1.15'f32
+  let maxDepth = if sp.asymptoticCompaction: 0.12'f32 + soft * 0.55'f32
+                 else: 0.25'f32 + soft * 1.15'f32
   let curDepth = g.baseHeight[idx] - g.height[idx]
   if curDepth >= maxDepth:
     return
 
-  let pressureTerm = clampF(loadN / 11000.0'f32, 0.0'f32, 2.0'f32)
-  let slipTerm = 0.40'f32 + clampF(slipSpeed * 0.22'f32, 0.0'f32, 2.2'f32)
-  let churnBoost = 1.0'f32 + min(g.rutDepth[idx] * 0.85'f32, 0.95'f32)
-  var delta = soft * soft * pressureTerm * slipTerm * churnBoost * sp.sinkageRate
+  var delta = computeRutDelta(soft, curDepth, maxDepth, g.rutDepth[idx], loadN, slipSpeed, sp)
   if delta < 0.0005'f32:
     return
   if curDepth + delta > maxDepth:
@@ -339,9 +369,7 @@ proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
     maxRut = g.rutDepth[idx]
 
   depositRutBerm(g, ix, iz, sideDirX, sideDirZ, delta * sp.bermRatio)
-
-  if g.softness[idx] > 0.45'f32:
-    g.softness[idx] = min(0.98'f32, g.softness[idx] + delta * sp.thixotropy)
+  applySoilThixotropy(g, idx, delta, sp)
 
 proc computeContactFrame(fwd, gN: Vec3; tFwd, tLat: var Vec3) {.inline.} =
   tFwd = fwd - gN * dot(fwd, gN)

@@ -35,6 +35,7 @@ import gamepad
 import wan_replay
 import cgltf
 import vfx
+import ab_harness
 when defined(hud):
   import cimgui
 when defined(audio):
@@ -981,16 +982,17 @@ proc submitAndReadback(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
       writePpmScreenshot(mappedPx, tw, th, outShotPath)
     SDL_UnmapGPUTransferBuffer(r.dev, rbBuf)
 
-proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; vfx: VfxSystem;
+proc renderScene(r: var GpuRenderer; rs: RenderState; vfx: VfxSystem;
                  focusIdx: int; camMode: CamMode; orbitYawOff: float32; tuning: var HudTuning;
-                 telem: var HudTelemetry; soilParams: var SoilParams;
+                 telem: var HudTelemetry;
                  menuBufs: var HudMenuBufs; session: NetSession;
                  hudActions: var HudActions;
+                 ab: var AbSession; curr, prev: var ClientWorld; heightfieldDirty: var bool;
                  overYaw, overPitch, overDist: float32;
                  aimWorld: Vec3; showReticle: bool;
                  outVp: var Mat4; outShotPath: string;
                  outRgbaFile: nil ptr File = nil) =
-  ## Reads ONLY the immutable interpolated `RenderState` + `grid` — cannot mutate simulation state.
+  ## Renders interpolated `RenderState` + `curr.grid`; in blind A/B mode also draws HUD & handles slot swap upload.
   let cmd = SDL_AcquireGPUCommandBuffer(r.dev)
   if cmd == nil: return
   let rt = acquireRenderTarget(r, cmd)
@@ -1002,15 +1004,20 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; vfx: VfxSy
   let th = rt.h
 
   ensureDepthTex(r, tw, th)
-  uploadSoilTexture(r, cmd, grid)
-  prepareClientHud(r.headless, cmd, tw, th, rs, focusIdx, tuning, telem,
-                   soilParams, menuBufs, session, hudActions)
+  beginClientHud(r.headless, tw, th, rs, focusIdx, tuning, telem,
+                 curr.soilParams, menuBufs, session, hudActions)
+  when defined(hud):
+    if ab.active:
+      drawAbHud(ab, curr, prev, heightfieldDirty)
+  endClientHud(cmd)
+  uploadSoilTexture(r, cmd, curr.grid)
+  heightfieldDirty = false
 
   let lightVP = computeSunVP()
   drawShadowPass(r, cmd, rs, lightVP)
 
   var eye, ctr = default(Vec3)
-  computeCameraPose(rs, grid, focusIdx, camMode, orbitYawOff, tuning, overYaw, overPitch, overDist, eye, ctr)
+  computeCameraPose(rs, curr.grid, focusIdx, camMode, orbitYawOff, tuning, overYaw, overPitch, overDist, eye, ctr)
   let fovy = if camMode == camGunner: Radians(0.85'f32) else: Radians(0.78'f32)
   let vp = mat4Mul(mat4PerspZO(fovy, float32(tw) / float32(th), 0.3'f32, 220.0'f32),
                    mat4LookAt(eye, ctr, v3(0.0'f32, 1.0'f32, 0.0'f32)))
@@ -1034,7 +1041,7 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; vfx: VfxSy
     var shBind = SDL_GPUTextureSamplerBinding(texture: r.shadowTex, sampler: r.shadowSampler)
     SDL_BindGPUFragmentSamplers(rp, 0'u32, addr shBind, 1'u32)
     drawTerrainPass(r, cmd, rp, r.terrainPipe, vp)
-    drawWorldMeshes(r, cmd, rp, rs, grid, vfx, focusIdx, vp, aimWorld, showReticle)
+    drawWorldMeshes(r, cmd, rp, rs, curr.grid, vfx, focusIdx, vp, aimWorld, showReticle)
     SDL_EndGPURenderPass(rp)
 
   when defined(hud):
@@ -1153,6 +1160,8 @@ type
     initCam: CamMode
     headless: bool
     localSlot: int
+    abPath: string
+    abOutPath: string
 
   ClientApp = object
     prevWorld: ptr ClientWorld
@@ -1169,6 +1178,8 @@ type
     hudActions: HudActions
     wan: WanSyncState
     vfx: VfxSystem
+    ab: AbSession
+    heightfieldDirty: bool
     repFrames: seq[ReplayFrame]
     repMode: bool
     camMode: CamMode
@@ -1199,6 +1210,10 @@ proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
   of "--cam:overview": cfg.initCam = camOverview
   of "--cam:gunner": cfg.initCam = camGunner
   of "--cam:chase": cfg.initCam = camChase
+  of "--ab":
+    cfg.mode = cmVsAi; cfg.explicitMode = true
+    if i + 1 <= paramCount() and not paramStr(i + 1).startsWith("--"):
+      i += 1; cfg.abPath = paramStr(i)
   of "--host":
     cfg.mode = cmHost; cfg.explicitMode = true
     if i + 1 <= paramCount() and not paramStr(i + 1).startsWith("--"):
@@ -1217,6 +1232,9 @@ proc parseValueArg(cfg: var ClientConfig; arg: string) =
   elif arg.startsWith("--shaders:"): cfg.shaderDir = arg.substr(10)
   elif arg.startsWith("--model:"): cfg.modelPath = arg.substr(8)
   elif arg.startsWith("--room:"): cfg.roomCode = arg.substr(7)
+  elif arg.startsWith("--ab:"):
+    cfg.abPath = arg.substr(5); cfg.mode = cmVsAi; cfg.explicitMode = true
+  elif arg.startsWith("--ab-out:"): cfg.abOutPath = arg.substr(9)
   elif arg.startsWith("--headless-shot:"): cfg.shotPath = arg.substr(16)
   elif arg.startsWith("--shot-on-phase:"): cfg.shotOnPhase = arg.substr(16)
   elif arg.startsWith("--record-rgba:"): cfg.recordPath = arg.substr(14)
@@ -1236,7 +1254,8 @@ proc parseCliArgs(): ClientConfig =
     shaderDir: "build/shaders", modelPath: "assets/tank.glb",
     shotPath: "", shotOnPhase: "", recordPath: "",
     recordRepPath: "", playRepPath: "", inputDelay: 0,
-    cdTicksOverride: 0, shotSteps: 240, maxFrames: 0, initCam: camChase
+    cdTicksOverride: 0, shotSteps: 240, maxFrames: 0, initCam: camChase,
+    abPath: "", abOutPath: "ab_votes.json"
   )
   var i = 1
   while i <= paramCount():
@@ -1366,8 +1385,9 @@ proc renderIfActive(gpuSess: var GpuSession; app: var ClientApp; rs: RenderState
   case gpuSess
   of GpuDisabled(): discard
   of GpuActive(r):
-    renderScene(r, rs, app.world.grid, app.vfx, focusIdx, app.camMode, orbitYawOff, app.tuning,
-                app.telem, app.world.soilParams, app.menuBufs, session, app.hudActions,
+    renderScene(r, rs, app.vfx, focusIdx, app.camMode, orbitYawOff, app.tuning,
+                app.telem, app.menuBufs, session, app.hudActions,
+                app.ab, app.world[], app.prevWorld[], app.heightfieldDirty,
                 app.overYaw, app.overPitch, app.overDist,
                 app.aimWorld, showReticle, app.lastVp, shotPath, vidFile)
 
@@ -1431,8 +1451,23 @@ proc runHeadlessOfflineCapture(cfg: ClientConfig; app: var ClientApp; gpuSess: v
     echo "Recorded ", cfg.shotSteps, " RGBA8 frames (1280x720) -> ", cfg.recordPath
   echo "WorldState FNV-1a64 = ", stateHash(app.world[])
 
+proc handleAbKeyDown(sc: cint; app: var ClientApp): bool =
+  if not app.ab.active: return false
+  if sc == SDL_SCANCODE_1:
+    app.ab.swapSlot(0, app.world[], app.prevWorld[], app.heightfieldDirty); return true
+  elif sc == SDL_SCANCODE_2:
+    app.ab.swapSlot(1, app.world[], app.prevWorld[], app.heightfieldDirty); return true
+  elif sc == SDL_SCANCODE_R:
+    app.ab.swapSlot(app.ab.activeSlot, app.world[], app.prevWorld[], app.heightfieldDirty); return true
+  elif sc == SDL_SCANCODE_LEFT:
+    app.ab.recordVote(0, app.world[], app.prevWorld[], app.heightfieldDirty); return true
+  elif sc == SDL_SCANCODE_RIGHT:
+    app.ab.recordVote(1, app.world[], app.prevWorld[], app.heightfieldDirty); return true
+  result = false
+
 proc handleKeyDown(ke: ptr SDL_KeyboardEvent; app: var ClientApp; cfg: ClientConfig) =
   if ke.repeat: return
+  if handleAbKeyDown(ke.scancode, app): return
   if ke.scancode == SDL_SCANCODE_ESCAPE: app.running = false
   elif ke.scancode == SDL_SCANCODE_C:
     app.camMode = if app.camMode == camChase: camGunner elif app.camMode == camGunner: camOverview else: camChase
@@ -1585,8 +1620,9 @@ proc sampleKeyboardInput(app: var ClientApp; curSlot: int; padPtr: nil pointer):
   let ks = SDL_GetKeyboardState(nil)
   var thr = (if ks[SDL_SCANCODE_W] or ks[SDL_SCANCODE_UP]: 1.0'f32 else: 0.0'f32) -
             (if ks[SDL_SCANCODE_S] or ks[SDL_SCANCODE_DOWN]: 1.0'f32 else: 0.0'f32)
-  var str = (if ks[SDL_SCANCODE_D] or ks[SDL_SCANCODE_RIGHT]: 1.0'f32 else: 0.0'f32) -
-            (if ks[SDL_SCANCODE_A] or ks[SDL_SCANCODE_LEFT]: 1.0'f32 else: 0.0'f32)
+  let useArrows = not app.ab.active
+  var str = (if ks[SDL_SCANCODE_D] or (useArrows and ks[SDL_SCANCODE_RIGHT]): 1.0'f32 else: 0.0'f32) -
+            (if ks[SDL_SCANCODE_A] or (useArrows and ks[SDL_SCANCODE_LEFT]): 1.0'f32 else: 0.0'f32)
   var lc, rc = 0.0'f32
   var fire = app.pendingFire
   var unflip = app.pendingUnflip
@@ -1748,10 +1784,13 @@ proc stepSimTick(cfg: var ClientConfig; app: var ClientApp; sched: var TickSched
     app.localInps[targetF] = lInp
     let activeLocal = app.localInps[f]
     copyWorld(app.ring[f and RingMask], app.world[])
-    let rInp = sendAndPredictRemote(session, app, f, targetF, pol, fallbackBot)
+    let rInp = if app.ab.active: default(NetInput)
+               else: sendAndPredictRemote(session, app, f, targetF, pol, fallbackBot)
     let i0 = if curSlot == 0: activeLocal else: rInp
     let i1 = if curSlot == 1: activeLocal else: rInp
     advanceBackend(app.world[], app.prevWorld[], i0, i1, app.audioQ)
+    if app.ab.active:
+      app.ab.tickExposure(Dt)
     advanceConfirmedFrame(app.wan, app.remoteKnown, app.world.frame)
     maybeSendSyncCheck(app.wan, session, app.world.frame, app.ring)
     maybeFinishRace(cfg, app, session, curSlot)
@@ -1782,9 +1821,10 @@ proc renderInteractiveFrame(cfg: ClientConfig; app: var ClientApp; session: NetS
     else:
       discard audioPtr; app.audioQ.len = 0
     updateTelemetry(app, rs, alpha, cfg.localSlot)
-    renderScene(r, rs, app.world.grid, app.vfx, cfg.localSlot, app.camMode, app.orbitYawOff,
-                app.tuning, app.telem, app.world.soilParams, app.menuBufs, session,
-                app.hudActions, app.overYaw, app.overPitch, app.overDist,
+    renderScene(r, rs, app.vfx, cfg.localSlot, app.camMode, app.orbitYawOff,
+                app.tuning, app.telem, app.menuBufs, session,
+                app.hudActions, app.ab, app.world[], app.prevWorld[], app.heightfieldDirty,
+                app.overYaw, app.overPitch, app.overDist,
                 app.aimWorld, cfg.mode != cmSpectate, app.lastVp, "")
     let nowMs = SDL_GetTicks()
     if nowMs - app.lastTitleMs >= 160'u64:
@@ -1954,6 +1994,18 @@ proc dispatchClientMode(cfg: var ClientConfig; app: var ClientApp;
     printDoneSummary(app, audioPtr)
     shutdownSession(session)
 
+proc initAbMode(cfg: ClientConfig; app: var ClientApp; pol: PpoPolicy) =
+  if cfg.abPath.len == 0: return
+  var polCopy = pol
+  if polCopy.loaded:
+    app.ab = initAbSession(cfg.abPath, cfg.abOutPath, AbPpoGhost(policy: addr polCopy))
+  else:
+    app.ab = initAbSession(cfg.abPath, cfg.abOutPath, AbNaiveGhost(vel: 8.0'f32, steerGain: 4.5'f32))
+  if app.ab.active:
+    app.ab.swapSlot(0, app.world[], app.prevWorld[], app.heightfieldDirty)
+    echo "Blind A/B mode active: ", app.ab.configs.len, " configs, ",
+         app.ab.pairs.len, " trials -> ", cfg.abOutPath
+
 proc main() =
   var cfg = parseCliArgs()
   let pol = loadPpoPolicy(cfg.weightsPath)
@@ -1992,6 +2044,7 @@ proc main() =
   let padPtr: nil pointer = if not cfg.headless: addr pad else: nil
 
   var app = initClientApp(cfg)
+  initAbMode(cfg, app, pol)
   dispatchClientMode(cfg, app, sched, session, gpuSess, pol, fallbackBot, vidFile, vidOpen, audioPtr, padPtr)
 
   closeGamepad(pad)

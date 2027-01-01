@@ -2,6 +2,7 @@
 # Strict non-nil pointers (zero `lenientnils`); NEVER imports sdl3_gpu, cimgui, or miniaudio.
 # Enforced at compile time by the Nimony NIF compiler plugin `plugins/check_sim_purity.nim`.
 
+{.plugin: "plugins/check_sim_purity".}
 {.passC: "-ffp-contract=off".}
 
 import std / math

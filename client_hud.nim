@@ -190,11 +190,11 @@ when defined(hud):
                  " | Time " & fmtRaceClock(rs.frame) & " | Split " & dStr & "g"
       igTextUnformatted(toCString(line))
 
-proc prepareClientHud*(headless: bool; cmd: ptr SDL_GPUCommandBuffer; tw, th: uint32;
-                       rs: RenderState; localSlot: int;
-                       tuning: var HudTuning; telem: var HudTelemetry;
-                       soilParams: var SoilParams; menuBufs: var HudMenuBufs;
-                       session: NetSession; actions: var HudActions) =
+proc beginClientHud*(headless: bool; tw, th: uint32;
+                     rs: RenderState; localSlot: int;
+                     tuning: var HudTuning; telem: var HudTelemetry;
+                     soilParams: var SoilParams; menuBufs: var HudMenuBufs;
+                     session: NetSession; actions: var HudActions) =
   actions = default(HudActions)
   when defined(hud):
     igNewFrame(headless, cint(tw), cint(th))
@@ -227,7 +227,20 @@ proc prepareClientHud*(headless: bool; cmd: ptr SDL_GPUCommandBuffer; tw, th: ui
     of npFinished:
       drawTopRaceBanner(rs, localSlot, tw)
       drawFinishedModal(session, rs, actions, tw, th)
+  else:
+    discard headless; discard tw; discard th; discard rs; discard localSlot
+    discard tuning; discard telem; discard soilParams; discard menuBufs; discard session
+
+proc endClientHud*(cmd: ptr SDL_GPUCommandBuffer) =
+  when defined(hud):
     igPrepareDrawData(cmd)
   else:
-    discard headless; discard cmd; discard tw; discard th; discard rs; discard localSlot
-    discard tuning; discard telem; discard soilParams; discard menuBufs; discard session
+    discard cmd
+
+proc prepareClientHud*(headless: bool; cmd: ptr SDL_GPUCommandBuffer; tw, th: uint32;
+                       rs: RenderState; localSlot: int;
+                       tuning: var HudTuning; telem: var HudTelemetry;
+                       soilParams: var SoilParams; menuBufs: var HudMenuBufs;
+                       session: NetSession; actions: var HudActions) =
+  beginClientHud(headless, tw, th, rs, localSlot, tuning, telem, soilParams, menuBufs, session, actions)
+  endClientHud(cmd)

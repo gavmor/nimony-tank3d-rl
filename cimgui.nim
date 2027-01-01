@@ -124,6 +124,10 @@ proc inspectReadOnly*(label: string; x: float32) =
   var line = label & ": " & $x
   igTextUnformatted(toCString(line))
 
+proc inspectReadOnly*(label: string; x: bool) =
+  var line = label & ": " & $x
+  igTextUnformatted(toCString(line))
+
 proc inspectReadOnly*[T: object](label: string; x: T) =
   var lbl = label
   uiId(toCString(lbl)):

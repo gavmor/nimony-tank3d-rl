@@ -129,7 +129,63 @@ main()
 EOF
 expect_compile_error "move_only_gamepad" "'=dup' is not available for type <GamepadHandle>" "$TMP_DIR/t7_gamepad_copy.nim"
 
-# 8. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
+# 8. POD supportsCopyMem guard rejecting non-POD fields (string/seq/ref)
+cat << 'EOF' > "$TMP_DIR/t8_terrain_pod.nim"
+import std/typetraits
+type BadTerrainConfig = object
+  stripWidth: float32
+  label: string
+when not supportsCopyMem(BadTerrainConfig):
+  {.error: "TerrainConfig must remain trivially copyable, pointer-free POD".}
+EOF
+expect_compile_error "terrain_pod_copymem" "TerrainConfig must remain trivially copyable, pointer-free POD" "$TMP_DIR/t8_terrain_pod.nim"
+
+# 9. Live NIF compiler plugin rejecting host JSON serialization inside deterministicSim
+cat << 'EOF' > "$TMP_DIR/t9_nif_json.nim"
+import std/json, client_sim, terrain_config
+proc badSerialize(cfg: TerrainConfig): JsonTree =
+  deterministicSim:
+    result = toJson(cfg)
+discard badSerialize(TerrainConfig(stripWidth: 8.0'f32))
+EOF
+expect_compile_error "nif_sim_purity_json" "deterministicSim violation: forbidden call 'toJson'" "$TMP_DIR/t9_nif_json.nim"
+
+# 10. Module plugin rejecting non-POD fields (ref/ptr/seq/closure/variant) in sim structs
+cat << EOF > "$TMP_DIR/t10_mod_pod.nim"
+{.plugin: "$REPO_NIM/plugins/check_sim_purity".}
+type BadSimObj = object
+  arr: array[4, seq[float32]]
+EOF
+expect_compile_error "nif_module_pod" "sim purity: field 'BadSimObj.arr\\[\\]' uses forbidden non-POD type 'seq'" "$TMP_DIR/t10_mod_pod.nim"
+
+# 11. Module plugin rejecting non-allowlisted project/stdlib imports
+cat << EOF > "$TMP_DIR/t11_mod_import.nim"
+{.plugin: "$REPO_NIM/plugins/check_sim_purity".}
+import enet
+proc bad() =
+  discard enet_initialize()
+EOF
+expect_compile_error "nif_module_import" "sim purity: symbol 'enet_initialize' pulls from non-allowlisted module 'enet.nim'" "$TMP_DIR/t11_mod_import.nim"
+
+# 12. Multi-round needTypes transitive POD check across nested foreign structs
+cat << 'EOF' > "$TMP_DIR/t12_hop2.nim"
+type ForeignCurve* = object
+  ctrlPts*: seq[float32]
+EOF
+cat << 'EOF' > "$TMP_DIR/t12_hop1.nim"
+import t12_hop2
+type ForeignCfg* = object
+  curve*: ForeignCurve
+EOF
+cat << EOF > "$TMP_DIR/t12_hop0.nim"
+{.plugin: "$REPO_NIM/plugins/check_sim_purity".}
+import t12_hop1
+type SimWorld = object
+  cfg: ForeignCfg
+EOF
+expect_compile_error "nif_transitive_pod" "sim purity: field 'SimWorld.cfg.curve.ctrlPts' uses forbidden non-POD type 'seq'" "$TMP_DIR/t12_hop0.nim"
+
+# 13. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
 "$PYTHON_BIN" "$REPO_NIM/scripts/check_flmm.py" --repo "$REPO_NIM" --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
 
-echo "ALL 7 COMPILE-TIME INVARIANT PROOFS + 5/5 FLMM GATE PASSED!"
+echo "ALL 12 COMPILE-TIME INVARIANT PROOFS + 5/5 FLMM GATE PASSED!"
