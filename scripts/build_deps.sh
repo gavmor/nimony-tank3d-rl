@@ -34,16 +34,19 @@ if [ "$UNAME_S" = "Darwin" ]; then
   CC_BIN="${CC:-clang}"
   CXX_BIN="${CXX:-clang++}"
   SDL3_LIB_CHECK="$SDL3_PREFIX/lib/libSDL3.dylib"
+  TAR_EXTRA=()
 elif [[ "$UNAME_S" == MINGW* || "$UNAME_S" == MSYS* ]]; then
   NPROC="$(nproc 2>/dev/null || echo 4)"
   CC_BIN="${CC:-gcc}"
   CXX_BIN="${CXX:-g++}"
   SDL3_LIB_CHECK="$SDL3_PREFIX/lib/libSDL3.dll.a"
+  TAR_EXTRA=(--force-local)
 else
   NPROC="$(nproc 2>/dev/null || echo 4)"
   CC_BIN="${CC:-gcc}"
   CXX_BIN="${CXX:-g++}"
   SDL3_LIB_CHECK="$SDL3_PREFIX/lib/libSDL3.so"
+  TAR_EXTRA=()
 fi
 
 mkdir -p "$SDL3_PREFIX" "$DEPS_DIR/imgui" "$DEPS_DIR/miniaudio" "$DEPS_DIR/cgltf" "$DEPS_DIR/include" "$DEPS_LIB" "$WORK_DIR"
@@ -54,7 +57,7 @@ if [ ! -f "$SDL3_LIB_CHECK" ] && [ ! -f "$SDL3_PREFIX/include/SDL3/SDL.h" ]; the
   curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VER}/SDL3-${SDL3_VER}.tar.gz" \
     -o "$WORK_DIR/SDL3.tar.gz"
   rm -rf "$WORK_DIR/SDL3-${SDL3_VER}" "$WORK_DIR/sdl3-build"
-  tar -xzf "$WORK_DIR/SDL3.tar.gz" -C "$WORK_DIR"
+  tar "${TAR_EXTRA[@]}" -xzf "$WORK_DIR/SDL3.tar.gz" -C "$WORK_DIR"
   CMAKE_EXTRA=()
   if [ "$UNAME_S" = "Darwin" ]; then
     CMAKE_EXTRA+=(-DSDL_METAL=ON -DSDL_GPU=ON -DSDL_OFFSCREEN=ON -DSDL_AUDIO=OFF)
@@ -80,7 +83,7 @@ if [ ! -f "$DEPS_DIR/imgui/src/imgui.h" ]; then
   curl -fsSL "https://github.com/ocornut/imgui/archive/refs/tags/v${IMGUI_VER}.tar.gz" \
     -o "$WORK_DIR/imgui.tar.gz"
   rm -rf "$WORK_DIR/imgui-${IMGUI_VER}" "$DEPS_DIR/imgui/src"
-  tar -xzf "$WORK_DIR/imgui.tar.gz" -C "$WORK_DIR"
+  tar "${TAR_EXTRA[@]}" -xzf "$WORK_DIR/imgui.tar.gz" -C "$WORK_DIR"
   mv "$WORK_DIR/imgui-${IMGUI_VER}" "$DEPS_DIR/imgui/src"
 fi
 
@@ -129,7 +132,7 @@ if [[ "$UNAME_S" == MINGW* || "$UNAME_S" == MSYS* ]]; then
     curl -fsSL "https://github.com/lsalzman/enet/archive/refs/tags/v${ENET_VER}.tar.gz" \
       -o "$WORK_DIR/enet.tar.gz"
     rm -rf "$WORK_DIR/enet-${ENET_VER}" "$WORK_DIR/enet-obj"
-    tar -xzf "$WORK_DIR/enet.tar.gz" -C "$WORK_DIR"
+    tar "${TAR_EXTRA[@]}" -xzf "$WORK_DIR/enet.tar.gz" -C "$WORK_DIR"
     mkdir -p "$WORK_DIR/enet-obj" "$DEPS_DIR/include"
     cp -r "$WORK_DIR/enet-${ENET_VER}/include/enet" "$DEPS_DIR/include/"
     ENET_OBJS=()

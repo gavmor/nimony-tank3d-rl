@@ -62,7 +62,7 @@ ppo-torch: lib
 
 rollback:
 	@mkdir -p build
-	$(NIMONY) c --opt:speed $(C_PRESET) -o:build/enet_rollback enet_rollback.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -o:build/enet_rollback enet_rollback.nim
 	./build/enet_rollback
 
 shaders:
