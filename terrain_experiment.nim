@@ -69,6 +69,7 @@ type
     id: int32
     cfg: TerrainConfig
     ppoLapSecs, naiveLapSecs, skillGap, lineDiv: float32
+    netSkillGap, netLineDiv: float32
     ppoBelly, ppoEdgeMsd, ppoFinish, naiveFinish: float32
     eligible: bool
     paretoRank: int32 # 1 = primary front, 2 = rank-2 fallback, 0 = dominated/ineligible
@@ -183,7 +184,7 @@ proc setTankPose(e: var EnvSlot; x, z, yaw: float32) =
 
 proc stepTank(e: var EnvSlot; leftTargetVel, rightTargetVel: float32) {.inline.} =
   stepTank3D(e.grid, e.tank, leftTargetVel / MaxTrackVel, rightTargetVel / MaxTrackVel,
-             e.carvedTotal, e.maxRut)
+             e.carvedTotal, e.maxRut, SoftStripSoilParams)
 
 func maxRutInStrip(soil: SoilGrid): float32 =
   result = 0.0'f32
@@ -256,23 +257,25 @@ proc sampleEdgeMetrics(t: Tank3D; cfg: TerrainConfig; cmd, prev: TrackCmd;
       edgeAct.push(float64(dl * dl + dr * dr))
 
 proc stepClosedLoop(p: Vec3; targetLaps: int; wpIdx, lap: var int;
-                    lap1, lap5: var array[TotalBins, RunningStat]) {.inline.} =
-  if lap == 0 or lap == targetLaps - 1:
+                    lapEarly, lapLate: var array[TotalBins, RunningStat]) {.inline.} =
+  # Compare two flying laps (Lap 2 vs final lap) to eliminate standing-start artifacts.
+  let refLap = if targetLaps >= 3: 1 else: 0
+  if lap == refLap or lap == targetLaps - 1:
     let seg = (wpIdx + LoopPts.len - 1) mod LoopPts.len
     let proj = projectToBin(p.x, p.z, seg)
-    if lap == 0: lap1[proj.bin].push(float64(proj.lat))
-    else: lap5[proj.bin].push(float64(proj.lat))
+    if lap == refLap: lapEarly[proj.bin].push(float64(proj.lat))
+    else: lapLate[proj.bin].push(float64(proj.lat))
   let tgt = LoopPts[wpIdx]
   if hypotF(tgt.x - p.x, tgt.z - p.z) <= WaypointRadius:
     wpIdx = (wpIdx + 1) mod LoopPts.len
     if wpIdx == 1:
       lap += 1
 
-proc computeLineDiv(lap1, lap5: array[TotalBins, RunningStat]): float32 =
+proc computeLineDiv(lapEarly, lapLate: array[TotalBins, RunningStat]): float32 =
   var divStat = default(RunningStat)
   for b in 0 ..< TotalBins:
-    if lap1[b].n > 0 and lap5[b].n > 0:
-      divStat.push(abs(lap5[b].mean() - lap1[b].mean()))
+    if lapEarly[b].n > 0 and lapLate[b].n > 0:
+      divStat.push(abs(lapLate[b].mean() - lapEarly[b].mean()))
   if divStat.n > 0: float32(divStat.mean()) else: 0.0'f32
 
 proc runProbe[D: TankDriver](
@@ -285,7 +288,7 @@ proc runProbe[D: TankDriver](
   setTankPose(w, startX, startZ, startYaw)
 
   var chatter, edgeAct = default(RunningStat)
-  var lap1, lap5 = default(array[TotalBins, RunningStat])
+  var lapEarly, lapLate = default(array[TotalBins, RunningStat])
   var lap, bellyTicks, ticks = 0
   var wpIdx = 1
   var prev = default(TrackCmd)
@@ -301,7 +304,7 @@ proc runProbe[D: TankDriver](
     sampleEdgeMetrics(w.tank, cfg, cmd, prev, ticks, chatter, edgeAct)
     prev = cmd
     if closedLoop:
-      stepClosedLoop(w.tank.pos, targetLaps, wpIdx, lap, lap1, lap5)
+      stepClosedLoop(w.tank.pos, targetLaps, wpIdx, lap, lapEarly, lapLate)
     elif w.tank.pos.x >= stopX:
       break
 
@@ -313,7 +316,7 @@ proc runProbe[D: TankDriver](
     bellyRatio:    float32(bellyTicks) / float32(max(ticks, 1)),
     edgeChatter:   if chatter.n > 1: float32(chatter.variance()) else: 0.0'f32,
     edgeActionMsd: if edgeAct.n > 0: float32(edgeAct.mean()) else: 0.0'f32,
-    lineDiv:       if closedLoop: computeLineDiv(lap1, lap5) else: 0.0'f32
+    lineDiv:       if closedLoop: computeLineDiv(lapEarly, lapLate) else: 0.0'f32
   )
 
 # --- Phase 1: LHS Feasibility Sweep ----------------------------------------
@@ -435,9 +438,20 @@ proc evalPhase3(id: int; cfg: TerrainConfig; weights: ptr PolicyWeights): Pareto
               edgeMsd <= MaxEdgeActionMsd and gap >= MinSkillGapSecs
   )
 
+const
+  RigidControlCfg = TerrainConfig(
+    stripWidth: 0.0'f32, edgeWidth: 0.0'f32, peakSoftness: 0.0'f32,
+    edgeBezierP1: 0.5'f32, edgeBezierP2: 0.5'f32
+  )
+
+proc applyRigidBaseline(rows: var openArray[ParetoRow]; base: ParetoRow) =
+  for i in 0 ..< rows.len:
+    rows[i].netSkillGap = rows[i].skillGap - base.skillGap
+    rows[i].netLineDiv = rows[i].lineDiv - base.lineDiv
+
 func dominates(a, b: ParetoRow): bool {.inline.} =
-  a.skillGap >= b.skillGap and a.lineDiv >= b.lineDiv and
-    (a.skillGap > b.skillGap or a.lineDiv > b.lineDiv)
+  a.netSkillGap >= b.netSkillGap and a.netLineDiv >= b.netLineDiv and
+    (a.netSkillGap > b.netSkillGap or a.netLineDiv > b.netLineDiv)
 
 func isDominatedAtRank(rows: openArray[ParetoRow]; i, rank: int): bool =
   for j in 0 ..< rows.len:
@@ -470,14 +484,16 @@ proc runPhase3(feasiblePath, weightsPath: string) =
   var weights = loadPolicyWeights(weightsPath)
   if not weights.loaded:
     quit("ERROR: failed to load PPO weights from " & weightsPath)
+  let wPtr = addr weights
+  let rigidBase = evalPhase3(-1, RigidControlCfg, wPtr)
   var rows = newSeq[ParetoRow](configs.len)
   if configs.len > 0:
     let cfgPtr = cast[ptr UncheckedArray[TerrainConfig]](addr configs[0])
     let rowPtr = cast[ptr UncheckedArray[ParetoRow]](addr rows[0])
-    let wPtr = addr weights
     for i in `||<`(0, configs.len, workload = CpuBound):
       rowPtr[i] = evalPhase3(i, cfgPtr[i], wPtr)
 
+  applyRigidBaseline(rows, rigidBase)
   markPareto(rows, maxRank = 2)
   var rank1Len = 0
   let finalists = selectFinalists(rows, rank1Len)
@@ -487,6 +503,10 @@ proc runPhase3(feasiblePath, weightsPath: string) =
   saveJson("pareto.json", finalCfgs)
   writeCsv("phase3_all.csv", rows)
   writeCsv("pareto_front.csv", finalists)
+  echo "Rigid control (S=0): ppoLap=", rigidBase.ppoLapSecs,
+       "s, naiveLap=", rigidBase.naiveLapSecs,
+       "s, baseSkillGap=", rigidBase.skillGap,
+       "s, baseLineDiv=", rigidBase.lineDiv, "m"
   echo "Phase 3: ", configs.len, " evaluated, ", rank1Len, " rank-1, ",
        finalists.len, " saved -> pareto.json"
 

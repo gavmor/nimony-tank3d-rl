@@ -737,7 +737,7 @@ proc stepEnvSlot(e: var EnvSlot; lCmd, rCmd: float32;
                  drCfgs: nil ptr UncheckedArray[TerrainConfig]; nDr: int): StepOutcome =
   if nDr <= 0 or drCfgs == nil:
     return stepSlot(e, lCmd, rCmd)
-  stepTank3D(e.grid, e.tank, lCmd, rCmd, e.carvedTotal, e.maxRut)
+  stepTank3D(e.grid, e.tank, lCmd, rCmd, e.carvedTotal, e.maxRut, SoftStripSoilParams)
   e.stepCount += 1'i32
   let wp = int(e.gateIdx) mod 4
   let dist = drDistToWp(e.tank.pos, wp)

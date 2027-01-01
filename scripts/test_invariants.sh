@@ -156,7 +156,7 @@ cat << EOF > "$TMP_DIR/t10_mod_pod.nim"
 type BadSimObj = object
   arr: array[4, seq[float32]]
 EOF
-expect_compile_error "nif_module_pod" "sim purity: field 'BadSimObj.arr' uses forbidden non-POD type 'seq'" "$TMP_DIR/t10_mod_pod.nim"
+expect_compile_error "nif_module_pod" "sim purity: field 'BadSimObj.arr\\[\\]' uses forbidden non-POD type 'seq'" "$TMP_DIR/t10_mod_pod.nim"
 
 # 11. Module plugin rejecting non-allowlisted project/stdlib imports
 cat << EOF > "$TMP_DIR/t11_mod_import.nim"

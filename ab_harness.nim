@@ -139,7 +139,7 @@ func reachedAbWp(w: ClientWorld; wpIdx: int): bool {.inline.} =
 
 proc resetAbWorld(w: var ClientWorld; cfg: TerrainConfig; centerZ, startX, startZ: float32) =
   zeroObj(w)
-  w.soilParams = defaultSoilParams()
+  w.soilParams = SoftStripSoilParams
   w.winner = -1'i8
   initFlatSoil(w.grid, 2.0'f32)
   initSoftStrip(w.grid, cfg, centerZ)
