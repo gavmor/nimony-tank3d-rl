@@ -13,7 +13,7 @@ const
   TotalFrames = 600          # 20 seconds at 30 Hz
   SimHz = 30.0
   SimDurationSec = float64(TotalFrames) / SimHz
-  RingSize = 16
+  RingSize = 64
   RingMask = RingSize - 1
   HistoryWindow = 10         # Redundant input history per GGPO UDP packet
   MaxPending = 64
@@ -363,7 +363,7 @@ proc drainIncomingAndRollback(p: var PeerNode; serviceTimeoutMs: uint32) =
 
   if earliestMismatch < p.curFrame:
     let depth = p.curFrame - earliestMismatch
-    doAssert depth < int32(RingSize), "Rollback depth exceeded 16-frame snapshot ring buffer!"
+    doAssert depth < int32(RingSize), "Rollback depth exceeded snapshot ring buffer!"
     let t0 = getMonoTime().ticks
 
     # 1. Restore snapshot via memcpy
