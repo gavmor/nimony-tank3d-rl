@@ -3,8 +3,10 @@ name: CI & Release
 on:
   push:
     branches: [main]
+    paths-ignore: ['README.md', 'docs/**']
   pull_request:
     branches: [main]
+    paths-ignore: ['README.md', 'docs/**']
   workflow_dispatch:
 
 concurrency:
@@ -32,7 +34,7 @@ jobs:
       shafile: ${{ steps.meta.outputs.shafile }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Compute release metadata
         id: meta
@@ -58,7 +60,7 @@ jobs:
 
       - name: Cache Nimony 6.0.0 toolchain
         id: cache-nimony
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /home/runner/nimony
           key: nimony-${{ env.NIMONY_VER }}-linux-amd64
@@ -78,7 +80,7 @@ jobs:
 
       - name: Cache SDL3 + Dear ImGui + miniaudio + cgltf builds
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /home/runner/sdl3
@@ -139,7 +141,7 @@ jobs:
           cp play.html build/dist/play.html
 
       - name: Upload Linux release bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux
           path: |
@@ -159,7 +161,7 @@ jobs:
       shafile: ${{ steps.meta.outputs.shafile }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Compute release metadata
         id: meta
@@ -177,7 +179,7 @@ jobs:
 
       - name: Cache Nimony 6.0.0 toolchain (macOS arm64)
         id: cache-nimony
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /Users/runner/nimony
           key: nimony-${{ env.NIMONY_VER }}-macos-arm64
@@ -197,7 +199,7 @@ jobs:
 
       - name: Cache SDL3 (Metal) + Dear ImGui + miniaudio + cgltf builds
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /Users/runner/sdl3
@@ -229,7 +231,7 @@ jobs:
           ./scripts/package_release_macos.sh "${{ steps.meta.outputs.tag }}"
 
       - name: Upload macOS release bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-macos
           path: |
@@ -248,7 +250,7 @@ jobs:
       shafile: ${{ steps.meta.outputs.shafile }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup MSYS2 UCRT64 toolchain (GCC, SDL3, glslang, spirv-cross)
         uses: msys2/setup-msys2@v2
@@ -274,7 +276,7 @@ jobs:
 
       - name: Cache Nimony 6.0.0 toolchain (Windows amd64)
         id: cache-nimony
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: C:\nimony
           key: nimony-${{ env.NIMONY_VER }}-windows-amd64
@@ -297,7 +299,7 @@ jobs:
 
       - name: Cache ImGui + miniaudio + cgltf + ENet static libs (Windows)
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: C:\deps
           key: deps-win-ucrt64-imgui1.93.1-ma0.11.26-cgltf1.15-enet1.3.18-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
@@ -341,7 +343,7 @@ jobs:
           MINGW_BIN=/ucrt64/bin ./scripts/package_release_win.sh "${{ steps.meta.outputs.tag }}"
 
       - name: Upload Windows release bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: |
@@ -358,7 +360,7 @@ jobs:
       contents: write
     steps:
       - name: Download verified OS release bundles
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
