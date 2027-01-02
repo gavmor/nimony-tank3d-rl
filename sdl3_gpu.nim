@@ -79,7 +79,14 @@ let
   SDL_GPU_CULLMODE_NONE* {.importc: "SDL_GPU_CULLMODE_NONE", header: SdlHdr.}: cint
   SDL_GPU_CULLMODE_BACK* {.importc: "SDL_GPU_CULLMODE_BACK", header: SdlHdr.}: cint
   SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE* {.importc: "SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE", header: SdlHdr.}: cint
+  SDL_GPU_COMPAREOP_NEVER* {.importc: "SDL_GPU_COMPAREOP_NEVER", header: SdlHdr.}: cint
   SDL_GPU_COMPAREOP_LESS* {.importc: "SDL_GPU_COMPAREOP_LESS", header: SdlHdr.}: cint
+  SDL_GPU_COMPAREOP_EQUAL* {.importc: "SDL_GPU_COMPAREOP_EQUAL", header: SdlHdr.}: cint
+  SDL_GPU_COMPAREOP_LESS_OR_EQUAL* {.importc: "SDL_GPU_COMPAREOP_LESS_OR_EQUAL", header: SdlHdr.}: cint
+  SDL_GPU_COMPAREOP_GREATER* {.importc: "SDL_GPU_COMPAREOP_GREATER", header: SdlHdr.}: cint
+  SDL_GPU_COMPAREOP_NOT_EQUAL* {.importc: "SDL_GPU_COMPAREOP_NOT_EQUAL", header: SdlHdr.}: cint
+  SDL_GPU_COMPAREOP_GREATER_OR_EQUAL* {.importc: "SDL_GPU_COMPAREOP_GREATER_OR_EQUAL", header: SdlHdr.}: cint
+  SDL_GPU_COMPAREOP_ALWAYS* {.importc: "SDL_GPU_COMPAREOP_ALWAYS", header: SdlHdr.}: cint
   SDL_GPU_LOADOP_LOAD* {.importc: "SDL_GPU_LOADOP_LOAD", header: SdlHdr.}: cint
   SDL_GPU_LOADOP_CLEAR* {.importc: "SDL_GPU_LOADOP_CLEAR", header: SdlHdr.}: cint
   SDL_GPU_LOADOP_DONT_CARE* {.importc: "SDL_GPU_LOADOP_DONT_CARE", header: SdlHdr.}: cint
@@ -107,6 +114,7 @@ type
   SDL_GPURenderPass* {.importc: "SDL_GPURenderPass", header: SdlHdr, incompleteStruct.} = object
   SDL_GPUFence* {.importc: "SDL_GPUFence", header: SdlHdr, incompleteStruct.} = object
 
+  # Event structs are intentionally partial read-only views populated by SDL_PollEvent.
   SDL_Event* {.importc: "SDL_Event", header: SdlHdr, bycopy.} = object
     `type`*: uint32
 
@@ -139,6 +147,11 @@ type
   SDL_FColor* {.importc: "SDL_FColor", header: SdlHdr, bycopy.} = object
     r*, g*, b*, a*: cfloat
 
+  # SDL_GPU structs below are aligned field-for-field with pinned SDL 3.4.22 (<SDL3/SDL_gpu.h>).
+  # Nimony 6.0.0 lowers default(T) and named-field T(...) for importc structs to C99 designated-
+  # initializer compound literals `(T){ .field = ... }`, which zero-initialize every omitted
+  # subobject (ISO C99 6.7.8 / C11 6.7.9); declaring all header fields makes every field
+  # both explicitly initialized and addressable from Nimony (verified by tests/test_sdl3_abi.nim).
   SDL_GPUShaderCreateInfo* {.importc: "SDL_GPUShaderCreateInfo", header: SdlHdr, bycopy.} = object
     code_size*: csize_t
     code*: nil ptr uint8
@@ -169,26 +182,70 @@ type
     vertex_attributes*: nil ptr SDL_GPUVertexAttribute
     num_vertex_attributes*: uint32
 
+  SDL_GPUStencilOpState* {.importc: "SDL_GPUStencilOpState", header: SdlHdr, bycopy.} = object
+    fail_op*: cint
+    pass_op*: cint
+    depth_fail_op*: cint
+    compare_op*: cint
+
+  SDL_GPUColorTargetBlendState* {.importc: "SDL_GPUColorTargetBlendState", header: SdlHdr, bycopy.} = object
+    src_color_blendfactor*: cint
+    dst_color_blendfactor*: cint
+    color_blend_op*: cint
+    src_alpha_blendfactor*: cint
+    dst_alpha_blendfactor*: cint
+    alpha_blend_op*: cint
+    color_write_mask*: uint8
+    enable_blend*: bool
+    enable_color_write_mask*: bool
+    padding1*: uint8
+    padding2*: uint8
+
   SDL_GPURasterizerState* {.importc: "SDL_GPURasterizerState", header: SdlHdr, bycopy.} = object
     fill_mode*: cint
     cull_mode*: cint
     front_face*: cint
+    depth_bias_constant_factor*: cfloat
+    depth_bias_clamp*: cfloat
+    depth_bias_slope_factor*: cfloat
+    enable_depth_bias*: bool
     enable_depth_clip*: bool
+    padding1*: uint8
+    padding2*: uint8
+
+  SDL_GPUMultisampleState* {.importc: "SDL_GPUMultisampleState", header: SdlHdr, bycopy.} = object
+    sample_count*: cint
+    sample_mask*: uint32
+    enable_mask*: bool
+    enable_alpha_to_coverage*: bool
+    padding2*: uint8
+    padding3*: uint8
 
   SDL_GPUDepthStencilState* {.importc: "SDL_GPUDepthStencilState", header: SdlHdr, bycopy.} = object
     compare_op*: cint
+    back_stencil_state*: SDL_GPUStencilOpState
+    front_stencil_state*: SDL_GPUStencilOpState
+    compare_mask*: uint8
+    write_mask*: uint8
     enable_depth_test*: bool
     enable_depth_write*: bool
     enable_stencil_test*: bool
+    padding1*: uint8
+    padding2*: uint8
+    padding3*: uint8
 
   SDL_GPUColorTargetDescription* {.importc: "SDL_GPUColorTargetDescription", header: SdlHdr, bycopy.} = object
     format*: cint
+    blend_state*: SDL_GPUColorTargetBlendState
 
   SDL_GPUGraphicsPipelineTargetInfo* {.importc: "SDL_GPUGraphicsPipelineTargetInfo", header: SdlHdr, bycopy.} = object
     color_target_descriptions*: nil ptr SDL_GPUColorTargetDescription
     num_color_targets*: uint32
     depth_stencil_format*: cint
     has_depth_stencil_target*: bool
+    padding1*: uint8
+    padding2*: uint8
+    padding3*: uint8
 
   SDL_GPUGraphicsPipelineCreateInfo* {.importc: "SDL_GPUGraphicsPipelineCreateInfo", header: SdlHdr, bycopy.} = object
     vertex_shader*: nil ptr SDL_GPUShader
@@ -196,6 +253,7 @@ type
     vertex_input_state*: SDL_GPUVertexInputState
     primitive_type*: cint
     rasterizer_state*: SDL_GPURasterizerState
+    multisample_state*: SDL_GPUMultisampleState
     depth_stencil_state*: SDL_GPUDepthStencilState
     target_info*: SDL_GPUGraphicsPipelineTargetInfo
     props*: uint32
@@ -218,6 +276,16 @@ type
     address_mode_u*: cint
     address_mode_v*: cint
     address_mode_w*: cint
+    mip_lod_bias*: cfloat
+    max_anisotropy*: cfloat
+    compare_op*: cint
+    min_lod*: cfloat
+    max_lod*: cfloat
+    enable_anisotropy*: bool
+    enable_compare*: bool
+    padding1*: uint8
+    padding2*: uint8
+    props*: uint32
 
   SDL_GPUBufferCreateInfo* {.importc: "SDL_GPUBufferCreateInfo", header: SdlHdr, bycopy.} = object
     usage*: uint32
@@ -236,7 +304,13 @@ type
     clear_color*: SDL_FColor
     load_op*: cint
     store_op*: cint
+    resolve_texture*: nil ptr SDL_GPUTexture
+    resolve_mip_level*: uint32
+    resolve_layer*: uint32
     cycle*: bool
+    cycle_resolve_texture*: bool
+    padding1*: uint8
+    padding2*: uint8
 
   SDL_GPUDepthStencilTargetInfo* {.importc: "SDL_GPUDepthStencilTargetInfo", header: SdlHdr, bycopy.} = object
     texture*: nil ptr SDL_GPUTexture
@@ -246,6 +320,9 @@ type
     stencil_load_op*: cint
     stencil_store_op*: cint
     cycle*: bool
+    clear_stencil*: uint8
+    mip_level*: uint8
+    layer*: uint8
 
   SDL_GPUTextureTransferInfo* {.importc: "SDL_GPUTextureTransferInfo", header: SdlHdr, bycopy.} = object
     transfer_buffer*: nil ptr SDL_GPUTransferBuffer
