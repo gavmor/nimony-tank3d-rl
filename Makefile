@@ -17,7 +17,7 @@ BREW_PREFIX ?= $(shell if [ -d "/opt/homebrew" ]; then echo "/opt/homebrew"; fi)
 CLIENT_BIN ?= ./build/tank_client
 CLIENT_FULL_BIN ?= ./build/tank_client_full
 
-.PHONY: all lib bench test-ctypes-env es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test test-vec-env test-sdl3-abi test-cgltf test-wave1-client test-wave1 test-audio-dedup test-wave2-net test-wave2-replay test-wave2-events test-wave2 test-gltf-nodes test-cross-os-hash check-flmm deps test-invariants release-pkg release-video play clean
+.PHONY: all lib bench test-ctypes-env es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test test-vec-env test-sdl3-abi test-cgltf test-wave1-client test-wave1 test-audio-dedup test-wave2-net test-wave2-replay test-wave2-events test-wave2 test-gltf-nodes test-cross-os-hash test-wave4-ppo test-ppo-loader test-train-ppo-py test-wave4-selfplay test-wave4-ars test-wave4 check-flmm deps test-invariants release-pkg release-video play clean
 
 all: lib
 
@@ -270,6 +270,38 @@ test-cross-os-hash:
 	@mkdir -p build
 	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_cross_os_hash -p:. -o:build/test_cross_os_hash tests/test_cross_os_hash.nim
 	./build/test_cross_os_hash
+
+test-wave4-ppo:
+	@mkdir -p build
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ppo_sc -p:. -o:build/test_wave4_ppo_sc tests/test_wave4_ppo.nim
+	./build/test_wave4_ppo_sc
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ppo_blas -d:useBlas -d:blasParChunks -p:. -o:build/test_wave4_ppo_blas tests/test_wave4_ppo.nim
+	OPENBLAS_NUM_THREADS=1 ./build/test_wave4_ppo_blas
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ppo_blas256 -d:useBlas -d:blasParChunks -d:hid256 -p:. -o:build/test_wave4_ppo_blas256 tests/test_wave4_ppo.nim
+	OPENBLAS_NUM_THREADS=1 ./build/test_wave4_ppo_blas256
+
+test-ppo-loader:
+	@mkdir -p build
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_ppo_policy_loader -p:. -o:build/test_ppo_policy_loader tests/test_ppo_policy_loader.nim
+	./build/test_ppo_policy_loader
+
+test-train-ppo-py:
+	$(PYTHON) tests/test_train_ppo_py.py
+
+test-wave4-selfplay:
+	@mkdir -p build
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) -o:build/train_selfplay train_selfplay.nim
+	OPENBLAS_NUM_THREADS=1 ./build/train_selfplay --eval-only
+	OPENBLAS_NUM_THREADS=1 ./build/train_selfplay --grad-check
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_selfplay -p:. -o:build/test_wave4_selfplay tests/test_wave4_selfplay.nim
+	OPENBLAS_NUM_THREADS=1 ./build/test_wave4_selfplay
+
+test-wave4-ars:
+	@mkdir -p build
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ars -p:. -o:build/test_wave4_ars tests/test_wave4_ars.nim
+	./build/test_wave4_ars
+
+test-wave4: test-wave4-ppo test-ppo-loader test-train-ppo-py test-wave4-selfplay test-wave4-ars
 
 check-flmm:
 	$(PYTHON) scripts/check_flmm.py --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
