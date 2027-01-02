@@ -1,0 +1,38 @@
+# Pinned SHA-256 digests for directly downloaded build inputs (Issue #24)
+# Format: <sha256-hex>  <artifact-name>
+# Verified by scripts/verify_sha256.sh before extraction, copy, or compilation.
+# See docs/supply_chain.md for trust boundary, provenance, and update procedure.
+
+# --- Native C/C++ build dependencies (scripts/build_deps.sh) ---
+
+# SDL3 3.4.22 (tag release-3.4.22, commit 4efb4a0d95e8187a77f2574d197e6843e483c5bf)
+# Provenance: GitHub Release API asset digest (libsdl-org/SDL release-3.4.22) + verified download (15,668,511 bytes)
+# URL: https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz
+60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427  SDL3-3.4.22.tar.gz
+
+# Dear ImGui v1.93.1 (tag v1.93.1, commit 1ddd7ee13d12cf2663ca175141e38398fab39711)
+# Provenance: Repository-pinned digest of GitHub tag archive (2,204,434 bytes); upstream publishes no checksum file
+# URL: https://github.com/ocornut/imgui/archive/refs/tags/v1.93.1.tar.gz
+ab054563b427b32d3096a1bd975813d355aaabecfeb537f13cfda9d1dedfe2af  imgui-v1.93.1.tar.gz
+
+# miniaudio 0.11.26 (tag 0.11.26, commit 877ea4a7c2601c7b0f2a44e83dfac42e6470fea6)
+# Provenance: Repository-pinned digest of raw tag header (4,161,918 bytes); matches tag commit blob
+# URL: https://raw.githubusercontent.com/mackron/miniaudio/0.11.26/miniaudio.h
+6b376c7fbb1352ba1e0e432ab66069b335ea9405e45cb6c30b97ef0f3c9c3e0e  miniaudio-0.11.26.h
+
+# cgltf v1.15 (annotated tag bbeb5b0b070ddacddac6852fb72143eb68454937 -> commit 360db1a95480fe102ae9c69b27c5d101167ff5ba)
+# Provenance: Repository-pinned digest of raw tag header (202,865 bytes); matches tag commit blob
+# URL: https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/cgltf.h
+e378a21c084bf1f288bb799de827bb26906efb024255f1ecf1705ea13f11c6ec  cgltf-v1.15.h
+
+# ENet v1.3.18 (Windows MSYS2 static build; tag v1.3.18, commit 2662c0de09e36f2a2030ccc2c528a3e4c9e8138a)
+# Provenance: Repository-pinned digest of GitHub tag archive (82,923 bytes); upstream publishes no checksum file
+# URL: https://github.com/lsalzman/enet/archive/refs/tags/v1.3.18.tar.gz
+28603c895f9ed24a846478180ee72c7376b39b4bb1287b73877e5eae7d96b0dd  enet-1.3.18.tar.gz
+
+# --- Nimony 6.0.0-a02d1c5c4 CI toolchain archives (.github/workflows/ci-release.yml) ---
+# Provenance: GitHub Release API asset digests (nim-lang/nimony-website nightly-6.0.0-a02d1c5c4, published 2026-12-29T22:20:41Z) + verified downloads
+# Base URL: https://github.com/nim-lang/nimony-website/releases/download/nightly-6.0.0-a02d1c5c4
+54180bbbdec7d29586d9d17183ab3110bb0edf5b57b804f70f4923679da0e33a  nimony-6.0.0-a02d1c5c4-linux_amd64.tar.xz
+08e64da75fade440039fde60fe0bb4b3046e095478db871d307567ea5fed093f  nimony-6.0.0-a02d1c5c4-macos_arm64.tar.xz
+0243d536dea8bddb9123d560fb29019bc9e7d8bcfbea79c76061b59fb7f17c08  nimony-6.0.0-a02d1c5c4-windows_amd64.zip
