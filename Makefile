@@ -14,7 +14,10 @@ SDL3_PREFIX ?= $(shell if pkg-config --exists sdl3 2>/dev/null; then pkg-config 
 DEPS_LIB ?= $(shell if [ -d "$$HOME/deps/lib" ]; then echo "$$HOME/deps/lib"; fi)
 BREW_PREFIX ?= $(shell if [ -d "/opt/homebrew" ]; then echo "/opt/homebrew"; fi)
 
-.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test test-vec-env test-sdl3-abi test-cgltf test-wave1-client test-wave1 test-audio-dedup test-wave2-net test-wave2-replay test-wave2-events test-wave2 check-flmm deps test-invariants release-pkg release-video play clean
+CLIENT_BIN ?= ./build/tank_client
+CLIENT_FULL_BIN ?= ./build/tank_client_full
+
+.PHONY: all lib bench test-ctypes-env es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test test-vec-env test-sdl3-abi test-cgltf test-wave1-client test-wave1 test-audio-dedup test-wave2-net test-wave2-replay test-wave2-events test-wave2 test-gltf-nodes test-cross-os-hash check-flmm deps test-invariants release-pkg release-video play clean
 
 all: lib
 
@@ -28,6 +31,40 @@ lib:
 
 bench: lib
 	$(PYTHON) tank3d_env.py
+
+test-ctypes-env: lib
+	@printf '%s\n' \
+	  'import ctypes, math' \
+	  'from tank3d_env import Tank3DVecEnv' \
+	  'n, steps = 8, 1300' \
+	  'e1 = Tank3DVecEnv(num_envs=n, seed=42, domain_rand=True, backend="ctypes")' \
+	  'e2 = Tank3DVecEnv(num_envs=n, seed=42, domain_rand=True, backend="ctypes")' \
+	  'try:' \
+	  '    assert e1.obs_dim == int(e1.lib.tank3d_obs_dim()) > 0' \
+	  '    assert e1.act_dim == int(e1.lib.tank3d_act_dim()) == 2' \
+	  '    assert e1.info_dim == int(e1.lib.tank3d_info_dim()) == 4' \
+	  '    assert len(e1.obs_buf) == n * e1.obs_dim and len(e1.rew_buf) == n' \
+	  '    assert len(e1.done_buf) == n and len(e1.info_buf) == n * e1.info_dim' \
+	  '    addrs = (ctypes.addressof(e1.obs_buf), ctypes.addressof(e1.rew_buf), ctypes.addressof(e1.done_buf), ctypes.addressof(e1.info_buf))' \
+	  '    o1_init = e1.reset(); o2_init = e2.reset()' \
+	  '    assert o1_init is e1.obs_buf and ctypes.addressof(o1_init) == addrs[0]' \
+	  '    assert bytes(o1_init) == bytes(o2_init) and all(math.isfinite(o1_init[k]) for k in range(len(o1_init)))' \
+	  '    init_bytes = bytes(o1_init)' \
+	  '    acts = (ctypes.c_float * (n * e1.act_dim))(*([0.85, 0.60] * n))' \
+	  '    resets = 0' \
+	  '    for _ in range(steps):' \
+	  '        o1, r1, d1, i1 = e1.step(acts); o2, r2, d2, i2 = e2.step(acts)' \
+	  '        assert (ctypes.addressof(o1), ctypes.addressof(r1), ctypes.addressof(d1), ctypes.addressof(i1)) == addrs' \
+	  '        assert bytes(o1) == bytes(o2) and bytes(r1) == bytes(r2) and bytes(d1) == bytes(d2) and bytes(i1) == bytes(i2)' \
+	  '        assert all(math.isfinite(o1[k]) for k in range(len(o1)))' \
+	  '        assert all(math.isfinite(r1[k]) for k in range(n))' \
+	  '        assert all(math.isfinite(i1[k]) for k in range(len(i1)))' \
+	  '        resets += sum(d1[k] for k in range(n))' \
+	  '    assert bytes(e1.obs_buf) != init_bytes and resets >= n' \
+	  '    print(f"CTYPES VEC-ENV PARITY VERIFIED: 2x{n} envs x {steps} steps, {resets} auto-resets, in-place buffers & finite outputs OK")' \
+	  'finally:' \
+	  '    e1.close(); e2.close()' \
+	  | $(PYTHON) -
 
 es:
 	@mkdir -p build
@@ -97,45 +134,57 @@ client-shot: client
 	SDL_VIDEODRIVER=offscreen ./build/tank_client --cam:overview --headless-shot:build/vulkan_overview.ppm --steps:300
 
 client-net-test: client
-	./build/tank_client --host 17425 --max-frames:240 > build/host.log 2>&1 & \
+	rm -f build/host.log build/join.log; \
+	  $(CLIENT_BIN) --host 17425 --max-frames:240 > build/host.log 2>&1 & \
 	  PID_H=$$!; sleep 0.25; \
-	  ./build/tank_client --join 127.0.0.1 17425 --max-frames:240 > build/join.log 2>&1 & \
-	  PID_J=$$!; wait $$PID_H; wait $$PID_J; \
-	  echo "--- HOST ---"; cat build/host.log; \
-	  echo "--- JOIN ---"; cat build/join.log; \
-	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/host.log); \
-	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/join.log); \
+	  $(CLIENT_BIN) --join 127.0.0.1 17425 --max-frames:240 > build/join.log 2>&1 & \
+	  PID_J=$$!; \
+	  RC_H=0; wait $$PID_H || RC_H=$$?; \
+	  RC_J=0; wait $$PID_J || RC_J=$$?; \
+	  echo "--- HOST (rc=$$RC_H) ---"; cat build/host.log; \
+	  echo "--- JOIN (rc=$$RC_J) ---"; cat build/join.log; \
+	  test "$$RC_H" -eq 0 && test "$$RC_J" -eq 0 && \
+	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/host.log | tr -d '\r') && \
+	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/join.log | tr -d '\r') && \
 	  test -n "$$H1" && test "$$H1" = "$$H2" && echo "2-PEER BIT-EXACT VERIFIED: $$H1"
 
 client-net-test-full: client-full
-	./build/tank_client_full --host 17426 --max-frames:240 > build/host_full.log 2>&1 & \
+	rm -f build/host_full.log build/join_full.log; \
+	  $(CLIENT_FULL_BIN) --host 17426 --max-frames:240 > build/host_full.log 2>&1 & \
 	  PID_H=$$!; sleep 0.25; \
-	  ./build/tank_client_full --join 127.0.0.1 17426 --max-frames:240 > build/join_full.log 2>&1 & \
-	  PID_J=$$!; wait $$PID_H; wait $$PID_J; \
-	  echo "--- HOST ---"; cat build/host_full.log; \
-	  echo "--- JOIN ---"; cat build/join_full.log; \
-	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/host_full.log); \
-	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/join_full.log); \
+	  $(CLIENT_FULL_BIN) --join 127.0.0.1 17426 --max-frames:240 > build/join_full.log 2>&1 & \
+	  PID_J=$$!; \
+	  RC_H=0; wait $$PID_H || RC_H=$$?; \
+	  RC_J=0; wait $$PID_J || RC_J=$$?; \
+	  echo "--- HOST (rc=$$RC_H) ---"; cat build/host_full.log; \
+	  echo "--- JOIN (rc=$$RC_J) ---"; cat build/join_full.log; \
+	  test "$$RC_H" -eq 0 && test "$$RC_J" -eq 0 && \
+	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/host_full.log | tr -d '\r') && \
+	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/join_full.log | tr -d '\r') && \
 	  test -n "$$H1" && test "$$H1" = "$$H2" && \
 	  grep -q 'audio(cannons=1,impacts=1)' build/host_full.log && \
 	  grep -q 'audio(cannons=1,impacts=1)' build/join_full.log && \
 	  echo "2-PEER FULL BIT-EXACT + AUDIO DEDUP VERIFIED: $$H1"
 
 client-net-auth-test: client
-	./build/tank_client --host 17427 --room:secret42 --max-frames:60 > build/auth_host.log 2>&1 & \
+	rm -f build/auth_host.log build/auth_bad.log build/auth_good.log; \
+	  $(CLIENT_BIN) --host 17427 --room:secret42 --max-frames:60 > build/auth_host.log 2>&1 & \
 	  PID_H=$$!; sleep 0.25; \
-	  ./build/tank_client --join 127.0.0.1 17427 --room:wrongcode --max-frames:60 > build/auth_bad.log 2>&1 || true; \
+	  RC_BAD=0; $(CLIENT_BIN) --join 127.0.0.1 17427 --room:wrongcode --max-frames:60 > build/auth_bad.log 2>&1 || RC_BAD=$$?; \
 	  sleep 0.15; \
-	  ./build/tank_client --join 127.0.0.1 17427 --room:secret42 --max-frames:60 > build/auth_good.log 2>&1 & \
-	  PID_G=$$!; wait $$PID_H; wait $$PID_G; \
-	  echo "--- AUTH BAD ---"; cat build/auth_bad.log; \
-	  echo "--- AUTH HOST ---"; cat build/auth_host.log; \
-	  echo "--- AUTH GOOD ---"; cat build/auth_good.log; \
+	  $(CLIENT_BIN) --join 127.0.0.1 17427 --room:secret42 --max-frames:60 > build/auth_good.log 2>&1 & \
+	  PID_G=$$!; \
+	  RC_H=0; wait $$PID_H || RC_H=$$?; \
+	  RC_G=0; wait $$PID_G || RC_G=$$?; \
+	  echo "--- AUTH BAD (rc=$$RC_BAD) ---"; cat build/auth_bad.log; \
+	  echo "--- AUTH HOST (rc=$$RC_H) ---"; cat build/auth_host.log; \
+	  echo "--- AUTH GOOD (rc=$$RC_G) ---"; cat build/auth_good.log; \
+	  test "$$RC_BAD" -eq 0 && test "$$RC_H" -eq 0 && test "$$RC_G" -eq 0 && \
 	  grep -q "Invalid room code or protocol mismatch" build/auth_bad.log && \
 	  grep -q "frame=0" build/auth_bad.log && \
 	  grep -q "rejected peer" build/auth_host.log && \
-	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/auth_host.log); \
-	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/auth_good.log); \
+	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/auth_host.log | tr -d '\r') && \
+	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/auth_good.log | tr -d '\r') && \
 	  test -n "$$H1" && test "$$H1" = "$$H2" && \
 	  echo "ENET ROOM-TOKEN AUTH VERIFIED (bad rejected, valid matched: $$H1)"
 
@@ -143,15 +192,21 @@ client-wan-test: client
 	@mkdir -p build
 	$(NIMONY) c --opt:speed $(C_PRESET) -o:build/wan_test wan_test.nim
 	./build/wan_test
-	./build/tank_client --host 17428 --input-delay:1 --record-rep:build/ci_match.rep --max-frames:240 > build/wan_host.log 2>&1 & \
+	rm -f build/ci_match.rep build/wan_host.log build/wan_join.log build/wan_rep.log; \
+	  $(CLIENT_BIN) --host 17428 --input-delay:1 --record-rep:build/ci_match.rep --max-frames:240 > build/wan_host.log 2>&1 & \
 	  PID_H=$$!; sleep 0.25; \
-	  ./build/tank_client --join 127.0.0.1 17428 --input-delay:1 --max-frames:240 > build/wan_join.log 2>&1 & \
-	  PID_J=$$!; wait $$PID_H; wait $$PID_J; \
-	  ./build/tank_client --play-rep:build/ci_match.rep --headless > build/wan_rep.log 2>&1; \
-	  cat build/wan_host.log; cat build/wan_rep.log; \
-	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/wan_host.log); \
-	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/wan_join.log); \
-	  H3=$$(grep -o 'FNV1a64=[0-9]*' build/wan_rep.log); \
+	  $(CLIENT_BIN) --join 127.0.0.1 17428 --input-delay:1 --max-frames:240 > build/wan_join.log 2>&1 & \
+	  PID_J=$$!; \
+	  RC_H=0; wait $$PID_H || RC_H=$$?; \
+	  RC_J=0; wait $$PID_J || RC_J=$$?; \
+	  RC_R=0; $(CLIENT_BIN) --play-rep:build/ci_match.rep --headless > build/wan_rep.log 2>&1 || RC_R=$$?; \
+	  echo "--- WAN HOST (rc=$$RC_H) ---"; cat build/wan_host.log; \
+	  echo "--- WAN JOIN (rc=$$RC_J) ---"; cat build/wan_join.log; \
+	  echo "--- WAN REPLAY (rc=$$RC_R) ---"; cat build/wan_rep.log; \
+	  test "$$RC_H" -eq 0 && test "$$RC_J" -eq 0 && test "$$RC_R" -eq 0 && \
+	  H1=$$(grep -o 'FNV1a64=[0-9]*' build/wan_host.log | tr -d '\r') && \
+	  H2=$$(grep -o 'FNV1a64=[0-9]*' build/wan_join.log | tr -d '\r') && \
+	  H3=$$(grep -o 'FNV1a64=[0-9]*' build/wan_rep.log | tr -d '\r') && \
 	  test -n "$$H1" && test "$$H1" = "$$H2" && test "$$H1" = "$$H3" && \
 	  echo "WAN INPUT-DELAY + DETERMINISTIC .REP REPLAY VERIFIED: $$H1"
 
@@ -205,6 +260,16 @@ test-wave2-events:
 	./build/test_wave2_events
 
 test-wave2: test-audio-dedup test-wave2-net test-wave2-replay test-wave2-events
+
+test-gltf-nodes: client
+	@mkdir -p build
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_gltf_nodes -p:. -o:build/test_gltf_nodes tests/test_gltf_nodes.nim
+	./build/test_gltf_nodes
+
+test-cross-os-hash:
+	@mkdir -p build
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_cross_os_hash -p:. -o:build/test_cross_os_hash tests/test_cross_os_hash.nim
+	./build/test_cross_os_hash
 
 check-flmm:
 	$(PYTHON) scripts/check_flmm.py --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0

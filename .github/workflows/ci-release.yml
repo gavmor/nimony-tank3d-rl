@@ -32,6 +32,9 @@ jobs:
       short_sha: ${{ steps.meta.outputs.short_sha }}
       archive: ${{ steps.meta.outputs.archive }}
       shafile: ${{ steps.meta.outputs.shafile }}
+      core_hash: ${{ steps.cross-os.outputs.core_hash }}
+      client_hash: ${{ steps.cross-os.outputs.client_hash }}
+      client_field_hash: ${{ steps.cross-os.outputs.client_field_hash }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -99,19 +102,37 @@ jobs:
           fi
           echo "Verified: zero lenientnils pragmas."
 
-      - name: Build & verify C-ABI RL library, ENet rollback, OpenBLAS PPO bench & self-play duel policy
+      - name: Build & verify C-ABI RL library, ctypes vec-env, ENet rollback, OpenBLAS PPO bench & self-play duel policy
         run: |
           make lib
+          make bench
+          make test-ctypes-env
           make rollback
           make ppo-bench
           OPENBLAS_NUM_THREADS=1 nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/train_selfplay train_selfplay.nim
           OPENBLAS_NUM_THREADS=1 ./build/train_selfplay --eval-only
 
+      - name: Run cross-OS deterministic simulation hash probe (Linux x86_64)
+        id: cross-os
+        run: |
+          set -o pipefail
+          make test-cross-os-hash | tee build/cross_os_hash_linux.txt
+          echo "core_hash=$(grep '^CROSS_OS_CORE_HASH=' build/cross_os_hash_linux.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+          echo "client_hash=$(grep '^CROSS_OS_CLIENT_HASH=' build/cross_os_hash_linux.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+          echo "client_field_hash=$(grep '^CROSS_OS_CLIENT_FIELD_HASH=' build/cross_os_hash_linux.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Linux cross-OS hash probe report
+        uses: actions/upload-artifact@v7
+        with:
+          name: cross-os-hash-linux
+          path: build/cross_os_hash_linux.txt
+          retention-days: 7
+
       - name: Compile shaders & all 4 native client tiers (with live NIF purity plugin)
         run: |
           make client client-hud client-audio client-full
 
-      - name: Run 7 negative compile-time invariant proofs & 5/5 FLMM maintainability gate
+      - name: Run 16 compile-time invariant proofs & 5/5 FLMM maintainability gate
         run: |
           make test-invariants
 
@@ -123,11 +144,18 @@ jobs:
         run: |
           make test-wave2
 
+      - name: Verify glTF per-node loading, --require-gltf, PPM & CPU baseline validators
+        run: |
+          make test-gltf-nodes
+          python3 scripts/verify_ppm.py --self-test
+          python3 scripts/check_cpu_baseline.py --self-test
+
       - name: Verify offscreen Vulkan SDL_gpu + Dear ImGui render (llvmpipe)
         run: |
+          rm -f build/ci_overview.ppm
           SDL_VIDEODRIVER=offscreen ./build/tank_client_full \
-            --cam:overview --headless-shot:build/ci_overview.ppm --steps:180
-          test -s build/ci_overview.ppm
+            --cam:overview --headless-shot:build/ci_overview.ppm --steps:180 --require-gltf
+          python3 scripts/verify_ppm.py build/ci_overview.ppm --width 1280 --height 720
 
       - name: Verify live 2-peer ENet .passive lobby, room-code filter, WAN rollback, .rep replays & audio dedup
         run: |
@@ -172,6 +200,9 @@ jobs:
     outputs:
       archive: ${{ steps.meta.outputs.archive }}
       shafile: ${{ steps.meta.outputs.shafile }}
+      core_hash: ${{ steps.cross-os.outputs.core_hash }}
+      client_hash: ${{ steps.cross-os.outputs.client_hash }}
+      client_field_hash: ${{ steps.cross-os.outputs.client_field_hash }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -230,6 +261,22 @@ jobs:
             exit 1
           fi
 
+      - name: Run cross-OS deterministic simulation hash probe (macOS arm64)
+        id: cross-os
+        run: |
+          set -o pipefail
+          make test-cross-os-hash | tee build/cross_os_hash_macos.txt
+          echo "core_hash=$(grep '^CROSS_OS_CORE_HASH=' build/cross_os_hash_macos.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+          echo "client_hash=$(grep '^CROSS_OS_CLIENT_HASH=' build/cross_os_hash_macos.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+          echo "client_field_hash=$(grep '^CROSS_OS_CLIENT_FIELD_HASH=' build/cross_os_hash_macos.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload macOS cross-OS hash probe report
+        uses: actions/upload-artifact@v7
+        with:
+          name: cross-os-hash-macos
+          path: build/cross_os_hash_macos.txt
+          retention-days: 7
+
       - name: Compile SPIR-V + Metal MSL shaders & all 4 client tiers + ENet rollback
         run: |
           make rollback client client-hud client-audio client-full
@@ -238,6 +285,39 @@ jobs:
       - name: Run 7 negative compile-time invariant proofs & 5/5 FLMM gate
         run: |
           make test-invariants
+
+      - name: Verify macOS native client headless run, 2-peer ENet rollback, auth & .rep replay
+        run: |
+          export DYLD_LIBRARY_PATH="${SDL3_PREFIX}/lib:/opt/homebrew/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+          ./build/tank_client_full --headless --max-frames:60 > build/macos_headless.log 2>&1
+          cat build/macos_headless.log
+          grep -q 'frame=60' build/macos_headless.log
+          grep -q 'FNV1a64=[0-9]' build/macos_headless.log
+          make client-net-test
+          make client-net-test-full
+          make client-net-auth-test
+          make client-wan-test
+
+      - name: Probe macOS Metal offscreen GPU capture (with hosted-VM fallback report)
+        run: |
+          export DYLD_LIBRARY_PATH="${SDL3_PREFIX}/lib:/opt/homebrew/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+          rm -f build/ci_overview_macos.ppm
+          set +e
+          SDL_VIDEODRIVER=offscreen ./build/tank_client_full \
+            --cam:overview --headless-shot:build/ci_overview_macos.ppm --steps:60 \
+            > build/macos_offscreen.log 2>&1
+          RC=$?
+          set -e
+          cat build/macos_offscreen.log
+          if [ "$RC" -eq 0 ]; then
+            python3 scripts/verify_ppm.py build/ci_overview_macos.ppm --width 1280 --height 720
+            echo "macOS offscreen GPU capture VERIFIED"
+          elif grep -q "SDL_CreateGPUDevice failed" build/macos_offscreen.log; then
+            echo "NOTICE: Hosted macOS arm64 VM exposes no Metal GPU device (SDL_CreateGPUDevice failed); headless native client + audio dedup + ENet/WAN/replay gates passed."
+          else
+            echo "ERROR: macOS offscreen capture failed unexpectedly (rc=$RC)" >&2
+            exit "$RC"
+          fi
 
       - name: Package portable macOS arm64 Metal release tarball
         run: |
@@ -261,6 +341,9 @@ jobs:
     outputs:
       archive: ${{ steps.meta.outputs.archive }}
       shafile: ${{ steps.meta.outputs.shafile }}
+      core_hash: ${{ steps.cross-os.outputs.core_hash }}
+      client_hash: ${{ steps.cross-os.outputs.client_hash }}
+      client_field_hash: ${{ steps.cross-os.outputs.client_field_hash }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -329,7 +412,7 @@ jobs:
             exit 1
           fi
 
-      - name: Compile SPIR-V + DXIL shaders & all 4 client tiers + ENet rollback
+      - name: Compile SPIR-V + DXIL shaders, all 4 client tiers, ENet rollback, WAN & hash probes
         run: |
           export PATH="/c/nimony/bin:$PATH"
           nimony --version
@@ -340,16 +423,139 @@ jobs:
           export CPATH="${UCRT_WIN}/include;C:/deps/include"
           export LIBRARY_PATH="${UCRT_WIN}/lib;C:/deps/lib"
           nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/enet_rollback.exe enet_rollback.nim
+          nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/wan_test.exe wan_test.nim
+          nimony c --opt:speed --cpuPreset:x86-64-v3 --nimcache:build/nc_cross_os_hash -p:. -o:build/test_cross_os_hash.exe tests/test_cross_os_hash.nim
           nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/tank_client.exe tank_client.nim
           nimony c --opt:speed --cpuPreset:x86-64-v3 -d:hud -o:build/tank_client_hud.exe tank_client.nim
           nimony c --opt:speed --cpuPreset:x86-64-v3 -d:audio -o:build/tank_client_audio.exe tank_client.nim
           nimony c --opt:speed --cpuPreset:x86-64-v3 -d:hud -d:audio -o:build/tank_client_full.exe tank_client.nim
           ls -lh build/*.exe
 
+      - name: Run cross-OS deterministic simulation hash probe (Windows x86_64)
+        id: cross-os
+        run: |
+          set -o pipefail
+          ./build/test_cross_os_hash.exe | tr -d '\r' | tee build/cross_os_hash_windows.txt
+          echo "core_hash=$(grep '^CROSS_OS_CORE_HASH=' build/cross_os_hash_windows.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+          echo "client_hash=$(grep '^CROSS_OS_CLIENT_HASH=' build/cross_os_hash_windows.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+          echo "client_field_hash=$(grep '^CROSS_OS_CLIENT_FIELD_HASH=' build/cross_os_hash_windows.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Windows cross-OS hash probe report
+        uses: actions/upload-artifact@v7
+        with:
+          name: cross-os-hash-windows
+          path: build/cross_os_hash_windows.txt
+          retention-days: 7
+
       - name: Run 7 negative compile-time invariant proofs & 5/5 FLMM gate
         run: |
           export PATH="/c/nimony/bin:$PATH"
           SDL3_PREFIX=/ucrt64 ./scripts/test_invariants.sh
+
+      - name: Verify Windows native client headless run, WAN matrix, 2-peer ENet rollback, auth & .rep replay
+        run: |
+          ./build/enet_rollback.exe
+          ./build/wan_test.exe
+
+          ./build/tank_client_full.exe --headless --max-frames:60 > build/win_headless.log 2>&1
+          cat build/win_headless.log
+          grep -q 'frame=60' build/win_headless.log
+          grep -q 'FNV1a64=[0-9]' build/win_headless.log
+
+          # 2-peer loopback parity (tank_client)
+          rm -f build/win_host.log build/win_join.log
+          ./build/tank_client.exe --host 17425 --max-frames:240 > build/win_host.log 2>&1 &
+          PID_H=$!; sleep 0.5
+          ./build/tank_client.exe --join 127.0.0.1 17425 --max-frames:240 > build/win_join.log 2>&1 &
+          PID_J=$!
+          RC_H=0; wait "$PID_H" || RC_H=$?
+          RC_J=0; wait "$PID_J" || RC_J=$?
+          echo "--- WIN HOST (rc=$RC_H) ---"; cat build/win_host.log
+          echo "--- WIN JOIN (rc=$RC_J) ---"; cat build/win_join.log
+          test "$RC_H" -eq 0 && test "$RC_J" -eq 0
+          H1="$(grep -o 'FNV1a64=[0-9]*' build/win_host.log | tr -d '\r')"
+          H2="$(grep -o 'FNV1a64=[0-9]*' build/win_join.log | tr -d '\r')"
+          test -n "$H1" && test "$H1" = "$H2"
+          echo "WIN 2-PEER BIT-EXACT VERIFIED: $H1"
+
+          # 2-peer loopback full tier + audio dedup (tank_client_full)
+          rm -f build/win_host_full.log build/win_join_full.log
+          ./build/tank_client_full.exe --host 17426 --max-frames:240 > build/win_host_full.log 2>&1 &
+          PID_H=$!; sleep 0.5
+          ./build/tank_client_full.exe --join 127.0.0.1 17426 --max-frames:240 > build/win_join_full.log 2>&1 &
+          PID_J=$!
+          RC_H=0; wait "$PID_H" || RC_H=$?
+          RC_J=0; wait "$PID_J" || RC_J=$?
+          echo "--- WIN HOST FULL (rc=$RC_H) ---"; cat build/win_host_full.log
+          echo "--- WIN JOIN FULL (rc=$RC_J) ---"; cat build/win_join_full.log
+          test "$RC_H" -eq 0 && test "$RC_J" -eq 0
+          H1="$(grep -o 'FNV1a64=[0-9]*' build/win_host_full.log | tr -d '\r')"
+          H2="$(grep -o 'FNV1a64=[0-9]*' build/win_join_full.log | tr -d '\r')"
+          test -n "$H1" && test "$H1" = "$H2"
+          grep -q 'audio(cannons=1,impacts=1)' build/win_host_full.log
+          grep -q 'audio(cannons=1,impacts=1)' build/win_join_full.log
+          echo "WIN 2-PEER FULL BIT-EXACT + AUDIO DEDUP VERIFIED: $H1"
+
+          # Room-code auth rejection + valid join
+          rm -f build/win_auth_host.log build/win_auth_bad.log build/win_auth_good.log
+          ./build/tank_client.exe --host 17427 --room:secret42 --max-frames:60 > build/win_auth_host.log 2>&1 &
+          PID_H=$!; sleep 0.5
+          RC_BAD=0; ./build/tank_client.exe --join 127.0.0.1 17427 --room:wrongcode --max-frames:60 > build/win_auth_bad.log 2>&1 || RC_BAD=$?
+          sleep 0.25
+          ./build/tank_client.exe --join 127.0.0.1 17427 --room:secret42 --max-frames:60 > build/win_auth_good.log 2>&1 &
+          PID_G=$!
+          RC_H=0; wait "$PID_H" || RC_H=$?
+          RC_G=0; wait "$PID_G" || RC_G=$?
+          echo "--- WIN AUTH BAD (rc=$RC_BAD) ---"; cat build/win_auth_bad.log
+          echo "--- WIN AUTH HOST (rc=$RC_H) ---"; cat build/win_auth_host.log
+          echo "--- WIN AUTH GOOD (rc=$RC_G) ---"; cat build/win_auth_good.log
+          test "$RC_BAD" -eq 0 && test "$RC_H" -eq 0 && test "$RC_G" -eq 0
+          grep -q "Invalid room code or protocol mismatch" build/win_auth_bad.log
+          grep -q "frame=0" build/win_auth_bad.log
+          grep -q "rejected peer" build/win_auth_host.log
+          H1="$(grep -o 'FNV1a64=[0-9]*' build/win_auth_host.log | tr -d '\r')"
+          H2="$(grep -o 'FNV1a64=[0-9]*' build/win_auth_good.log | tr -d '\r')"
+          test -n "$H1" && test "$H1" = "$H2"
+          echo "WIN ENET ROOM-TOKEN AUTH VERIFIED: $H1"
+
+          # WAN input-delay + deterministic .rep replay
+          rm -f build/ci_match_win.rep build/win_wan_host.log build/win_wan_join.log build/win_wan_rep.log
+          ./build/tank_client.exe --host 17428 --input-delay:1 --record-rep:build/ci_match_win.rep --max-frames:240 > build/win_wan_host.log 2>&1 &
+          PID_H=$!; sleep 0.5
+          ./build/tank_client.exe --join 127.0.0.1 17428 --input-delay:1 --max-frames:240 > build/win_wan_join.log 2>&1 &
+          PID_J=$!
+          RC_H=0; wait "$PID_H" || RC_H=$?
+          RC_J=0; wait "$PID_J" || RC_J=$?
+          RC_R=0; ./build/tank_client.exe --play-rep:build/ci_match_win.rep --headless > build/win_wan_rep.log 2>&1 || RC_R=$?
+          echo "--- WIN WAN HOST (rc=$RC_H) ---"; cat build/win_wan_host.log
+          echo "--- WIN WAN JOIN (rc=$RC_J) ---"; cat build/win_wan_join.log
+          echo "--- WIN WAN REPLAY (rc=$RC_R) ---"; cat build/win_wan_rep.log
+          test "$RC_H" -eq 0 && test "$RC_J" -eq 0 && test "$RC_R" -eq 0
+          H1="$(grep -o 'FNV1a64=[0-9]*' build/win_wan_host.log | tr -d '\r')"
+          H2="$(grep -o 'FNV1a64=[0-9]*' build/win_wan_join.log | tr -d '\r')"
+          H3="$(grep -o 'FNV1a64=[0-9]*' build/win_wan_rep.log | tr -d '\r')"
+          test -n "$H1" && test "$H1" = "$H2" && test "$H1" = "$H3"
+          echo "WIN WAN INPUT-DELAY + DETERMINISTIC .REP REPLAY VERIFIED: $H1"
+
+      - name: Probe Windows D3D12/Vulkan offscreen GPU capture (with hosted-VM fallback report)
+        run: |
+          rm -f build/ci_overview_win.ppm
+          set +e
+          SDL_VIDEODRIVER=offscreen ./build/tank_client_full.exe \
+            --cam:overview --headless-shot:build/ci_overview_win.ppm --steps:60 \
+            > build/win_offscreen.log 2>&1
+          RC=$?
+          set -e
+          cat build/win_offscreen.log
+          if [ "$RC" -eq 0 ]; then
+            python3 scripts/verify_ppm.py build/ci_overview_win.ppm --width 1280 --height 720
+            echo "Windows offscreen GPU capture VERIFIED"
+          elif grep -q "SDL_CreateGPUDevice failed" build/win_offscreen.log; then
+            echo "NOTICE: Hosted Windows runner exposes no D3D12/Vulkan GPU device (SDL_CreateGPUDevice failed); headless native client + audio dedup + ENet/WAN/replay gates passed."
+          else
+            echo "ERROR: Windows offscreen capture failed unexpectedly (rc=$RC)" >&2
+            exit "$RC"
+          fi
 
       - name: Package portable Windows x86_64 release zip
         run: |
@@ -364,6 +570,60 @@ jobs:
             build/dist/${{ steps.meta.outputs.shafile }}
           retention-days: 7
 
+  cross-os-hash-report:
+    name: Compare Cross-OS Simulation Hashes (Linux vs macOS vs Windows)
+    needs: [build-linux, build-macos, build-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download cross-OS hash probe reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: cross-os-hash-*
+          path: hash-reports
+          merge-multiple: true
+
+      - name: Compare Linux x86_64, macOS arm64, and Windows x86_64 hashes
+        env:
+          LINUX_CORE: ${{ needs.build-linux.outputs.core_hash }}
+          MACOS_CORE: ${{ needs.build-macos.outputs.core_hash }}
+          WIN_CORE: ${{ needs.build-windows.outputs.core_hash }}
+          LINUX_CLIENT: ${{ needs.build-linux.outputs.client_hash }}
+          MACOS_CLIENT: ${{ needs.build-macos.outputs.client_hash }}
+          WIN_CLIENT: ${{ needs.build-windows.outputs.client_hash }}
+          LINUX_FIELD: ${{ needs.build-linux.outputs.client_field_hash }}
+          MACOS_FIELD: ${{ needs.build-macos.outputs.client_field_hash }}
+          WIN_FIELD: ${{ needs.build-windows.outputs.client_field_hash }}
+        run: |
+          echo "=== Cross-OS Deterministic Simulation Hash Comparison (#88) ==="
+          for f in hash-reports/cross_os_hash_*.txt; do
+            echo "--- $f ---"
+            cat "$f"
+          done
+          python3 - << 'PY'
+          import os, pathlib
+
+          rows = [
+              ("Core field hash (tank3d_core, 300f)", os.environ["LINUX_CORE"], os.environ["MACOS_CORE"], os.environ["WIN_CORE"]),
+              ("Client raw hash (stateHash, 240f)", os.environ["LINUX_CLIENT"], os.environ["MACOS_CLIENT"], os.environ["WIN_CLIENT"]),
+              ("Client field hash (no padding, 240f)", os.environ["LINUX_FIELD"], os.environ["MACOS_FIELD"], os.environ["WIN_FIELD"]),
+          ]
+          lines = [
+              "### Cross-OS Simulation Hash Comparison (#88)",
+              "",
+              "| Metric | Linux x86_64 | macOS arm64 | Windows x86_64 | Status |",
+              "| --- | --- | --- | --- | --- |",
+          ]
+          for label, l, m, w in rows:
+              status = "MATCH" if (l and l == m == w) else "DIFF"
+              lines.append(f"| {label} | `{l}` | `{m}` | `{w}` | **{status}** |")
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          gh_sum = os.environ.get("GITHUB_STEP_SUMMARY")
+          if gh_sum:
+              with open(gh_sum, "a", encoding="utf-8") as fh:
+                  fh.write(summary)
+          PY
+
   release:
     name: Publish Cross-Platform GitHub Release
     needs: [build-linux, build-macos, build-windows]
@@ -375,6 +635,7 @@ jobs:
       - name: Download verified OS release bundles
         uses: actions/download-artifact@v8
         with:
+          pattern: release-*
           path: dist
           merge-multiple: true
 
@@ -404,11 +665,17 @@ jobs:
 
           Each OS archive bundles all 4 native client tiers (\`tank_client\`, \`tank_client_hud\`, \`tank_client_audio\`, \`tank_client_full\`), \`enet_rollback\`, glTF 2.0 articulated tank (\`assets/tank.glb\`), solo \`Hid=48\` + competitive self-play \`Hid=256\` PPO weights (\`assets/ppo_weights_*.bin\`), and native shaders.
 
-          ### Verified Cross-Platform CI Gates Passed
-          - Nimony \`6.0.0\` strict non-nil build (zero \`lenientnils\`) + live NIF compiler plugin (\`plugins/check_sim_purity.nim\`) on **Linux**, **macOS arm64**, and **Windows x86_64**
-          - All **7** negative compile-time invariant proofs + **5/5 FLMM** maintainability gate on all 3 OS targets
-          - Self-play \`Hid=256\` PPO acceptance (\`74/100\` paired P0+P1 win rate vs solo \`Hid=48\`, \`5.96e-8\` scalar/BLAS parity)
-          - Bit-exact 2-peer ENet rollback, room-code filter, WAN jitter/loss + desync detector, \`.rep\` deterministic replay, and 450-frame offscreen Vulkan \`SDL_gpu\` + Dear ImGui + 1024×1024 PCF shadow DR-PPO duel video render
+          ### Verified CI Gates Passed (By Target Platform)
+          - **All 3 OS targets (Linux x86_64, macOS arm64, Windows x86_64)**:
+            - Nimony \`6.0.0\` strict non-nil build (zero \`lenientnils\`) + live NIF compiler plugin (\`plugins/check_sim_purity.nim\`) across all 4 client tiers + \`enet_rollback\`
+            - All **7** negative compile-time invariant proofs + **5/5 FLMM** maintainability gate
+            - \`enet_rollback\`, \`wan_test\` WAN rollback matrix & desync detector, headless native \`tank_client_full\` run, live 2-peer loopback ENet host/join parity (\`tank_client\` + \`tank_client_full\` audio dedup), room-code auth rejection, \`.rep\` deterministic replay, and cross-OS simulation hash probe (\`test_cross_os_hash\`)
+          - **Linux x86_64**:
+            - C-ABI RL shared library (\`libtank3d_env.so\`), \`test-vec-env\` (C + Python ABI tests), \`make bench\` + \`make test-ctypes-env\` (ctypes seeded auto-reset parity), OpenBLAS PPO benchmark, self-play \`Hid=256\` PPO \`--eval-only\`
+            - Wave 1 (SDL3 ABI, glTF parser, client safety) & Wave 2 (rollback, WAN, replay, event reconciliation) suites
+            - Validated 1280×720 offscreen Vulkan \`SDL_gpu\` + Dear ImGui capture (\`scripts/verify_ppm.py\`) & 450-frame 720p H.264 DR-PPO duel video render
+          - **macOS arm64 & Windows x86_64 offscreen GPU probe**:
+            - Runs \`tank_client_full --headless-shot\` + \`scripts/verify_ppm.py\` whenever the hosted runner exposes a Metal / D3D12 (WARP) device; otherwise logs the runner GPU limitation while enforcing all headless native client, audio dedup, and ENet/WAN/replay gates.
           EOF
 
           gh release create "$TAG" \
