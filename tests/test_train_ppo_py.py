@@ -33,8 +33,9 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+VEC_ENV_DIR = REPO_ROOT / "src" / "training" / "vec_env"
+if str(VEC_ENV_DIR) not in sys.path:
+    sys.path.insert(0, str(VEC_ENV_DIR))
 
 import train_ppo  # noqa: E402
 
@@ -373,7 +374,7 @@ class TestIssue77CliAndSmokeRun(unittest.TestCase):
     """CLI subprocess exits non-zero before rollout; valid tiny smoke run succeeds."""
 
     def test_cli_subprocess_rejects_degenerate_configs_without_writing_checkpoint(self) -> None:
-        script = str(REPO_ROOT / "train_ppo.py")
+        script = str(VEC_ENV_DIR / "train_ppo.py")
         with tempfile.TemporaryDirectory() as tmp:
             ckpt = Path(tmp) / "cli_rejected.pt"
             cli_cases = [

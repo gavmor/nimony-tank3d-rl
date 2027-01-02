@@ -7,7 +7,7 @@
 #     `suspend()`, keeping SDL3/Vulkan rendering & ImGui 100% non-blocking.
 
 import std / syncio
-import enet
+import engine/net/enet
 
 const
   TickMs* = 33'i32  # ~30 Hz fixed simulation step

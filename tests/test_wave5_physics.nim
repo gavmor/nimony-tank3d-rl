@@ -10,7 +10,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math, monotimes]
-import tank3d_core, client_sim, ppo_policy, wan_replay, soil_sweep
+import game/sim/tank3d_core, game/sim/client_sim, training/ppo_policy, game/client/wan_replay, training/soil_sweep
 
 type
   SuiteState = object

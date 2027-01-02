@@ -3,7 +3,7 @@
 # Strict non-nil pointers (zero `lenientnils`).
 
 import std / syncio
-import tank3d_core, client_sim, enet, match_coro
+import game/sim/tank3d_core, game/sim/client_sim, engine/net/enet, engine/net/match_coro
 
 const
   ReplayMagic* = 0x52455031'u32  # "REP1"

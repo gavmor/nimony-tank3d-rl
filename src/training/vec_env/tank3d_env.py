@@ -41,7 +41,7 @@ def _validate_num_envs(num_envs: int) -> int:
 def _load_lib(lib_path: str | os.PathLike[str] | None = None) -> ctypes.CDLL:
     global _NIM_INITIALIZED
     if lib_path is None:
-        lib_path = Path(__file__).resolve().parent / "build" / _default_lib_name()
+        lib_path = Path(__file__).resolve().parents[3] / "build" / _default_lib_name()
     lib = ctypes.CDLL(str(lib_path))
 
     # Nimony 6.0.0 requires NimMain() once on the calling OS thread before any

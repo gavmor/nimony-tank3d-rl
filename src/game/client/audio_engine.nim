@@ -3,9 +3,9 @@
 # Strict non-nil pointers (zero `lenientnils`); uses `SimFrame` distinct frame counters
 # so render frames can never be compared against simulation audio watermarks.
 
-import tank3d_core
-import client_sim
-import miniaudio
+import game/sim/tank3d_core
+import game/sim/client_sim
+import game/client/miniaudio
 
 const
   WaveSampleRate* = 24000'u32  # Resampled automatically by ma_engine to 48 kHz output

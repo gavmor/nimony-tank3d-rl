@@ -10,10 +10,10 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math]
-import tank3d_core, client_sim, ppo_policy, enet, match_coro, sdl3_gpu, gamepad
-import tank_client
+import game/sim/tank3d_core, game/sim/client_sim, training/ppo_policy, engine/net/enet, engine/net/match_coro, engine/platform/sdl3_gpu, game/client/gamepad
+import game/client/tank_client
 when defined(audio):
-  import audio_engine
+  import game/client/audio_engine
 
 const
   SdlHdr = "<SDL3/SDL.h>"

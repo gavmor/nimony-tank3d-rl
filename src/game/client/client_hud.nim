@@ -1,9 +1,9 @@
 # Client HUD Types + Compile-Time Strippable Dear ImGui UI (#7 Soil Sandbox, #2 Main Menu & Match Loop)
 # `cimgui` is imported and linked ONLY when `-d:hud` is defined.
 
-import tank3d_core, client_sim, match_coro, sdl3_gpu
+import game/sim/tank3d_core, game/sim/client_sim, engine/net/match_coro, engine/platform/sdl3_gpu
 when defined(hud):
-  import cimgui
+  import engine/platform/cimgui
 
 type
   HudTuning* = object

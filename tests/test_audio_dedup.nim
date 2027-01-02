@@ -13,7 +13,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math]
-import tank3d_core, client_sim, audio_engine
+import game/sim/tank3d_core, game/sim/client_sim, game/client/audio_engine
 
 proc testFail(msg: string) =
   echo "FAIL: ", msg

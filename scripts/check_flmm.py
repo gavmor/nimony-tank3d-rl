@@ -222,13 +222,27 @@ def main() -> int:
     args = parser.parse_args()
 
     repo = os.path.abspath(args.repo)
-    nim_files = sorted(
-        glob.glob(os.path.join(repo, "*.nim")) + glob.glob(os.path.join(repo, "plugins", "*.nim"))
+    candidates = (
+        glob.glob(os.path.join(repo, "*.nim"))
+        + glob.glob(os.path.join(repo, "src", "**", "*.nim"), recursive=True)
+        + glob.glob(os.path.join(repo, "plugins", "*.nim"))
+        + [
+            p
+            for p in (
+                os.path.join(repo, "tests", "enet_rollback.nim"),
+                os.path.join(repo, "tests", "wan_test.nim"),
+            )
+            if os.path.isfile(p)
+        ]
     )
+    nim_files = sorted(set(candidates))
+    if not nim_files:
+        print(f"FAIL [flmm]: zero .nim files matched under {repo}", file=sys.stderr)
+        return 1
     all_procs = []
     tot_file_loc = 0
 
-    print(f"{'File':28s} {'LOC':>5s} {'Procs':>5s} {'MaxLOC':>6s} {'MaxVG':>5s} {'MaxEVG':>6s} {'M%':>5s} {'H%':>5s} {'VH%':>5s} {'FLMM':>4s}")
+    print(f"{'File':40s} {'LOC':>5s} {'Procs':>5s} {'MaxLOC':>6s} {'MaxVG':>5s} {'MaxEVG':>6s} {'M%':>5s} {'H%':>5s} {'VH%':>5s} {'FLMM':>4s}")
     for path in nim_files:
         floc, procs = analyze_nim_file(path, repo)
         tot_file_loc += floc
@@ -245,7 +259,7 @@ def main() -> int:
             pm = ph = pvh = 0.0
             st = 5
         print(
-            f"{os.path.relpath(path, repo):28s} {floc:5d} {len(procs):5d} "
+            f"{os.path.relpath(path, repo):40s} {floc:5d} {len(procs):5d} "
             f"{max((p['loc'] for p in procs), default=0):6d} "
             f"{max((p['vg'] for p in procs), default=0):5d} "
             f"{max((p['evg'] for p in procs), default=0):6d} "

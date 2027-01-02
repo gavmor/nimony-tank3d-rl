@@ -4,7 +4,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math]
-import tank3d_core, tank3d_multilap
+import game/sim/tank3d_core, training/tank3d_multilap
 
 const
   FnvOffset = 14695981039346656037'u64

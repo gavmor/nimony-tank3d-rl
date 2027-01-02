@@ -6,8 +6,8 @@
 #   nimony n -d:useLibc --opt:speed -o:enet_rollback_native enet_rollback.nim
 
 import std / [syncio, math, monotimes, assertions]
-import tank3d_core
-import enet
+import game/sim/tank3d_core
+import engine/net/enet
 
 const
   TotalFrames = 600          # 20 seconds at 30 Hz

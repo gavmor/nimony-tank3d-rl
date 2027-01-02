@@ -12,7 +12,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math]
-import tank3d_core, client_sim, sdl3_gpu, miniaudio, audio_engine, gamepad, wan_replay, tank_client
+import game/sim/tank3d_core, game/sim/client_sim, engine/platform/sdl3_gpu, game/client/miniaudio, game/client/audio_engine, game/client/gamepad, game/client/wan_replay, game/client/tank_client
 
 const
   SdlHdr = "<SDL3/SDL.h>"
@@ -122,7 +122,7 @@ proc testIssue94And95Shadows() =
   echo "[Test #94/#95] Shadow comparison sampler, zero hardcoded 1024, and dynamic textureSize..."
   let meshFrag = readText("shaders/mesh.frag")
   let terrFrag = readText("shaders/terrain.frag")
-  let clientSrc = readText("tank_client.nim")
+  let clientSrc = readText("src/game/client/tank_client.nim")
   check(meshFrag.len > 0 and terrFrag.len > 0, "fragment shaders must exist")
 
   # #95: No hardcoded 1024 shadow texel size; both derive from textureSize(uShadowMap, 0)

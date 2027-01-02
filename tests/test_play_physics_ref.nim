@@ -6,7 +6,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math]
-import tank3d_core, client_sim, ppo_policy
+import game/sim/tank3d_core, game/sim/client_sim, training/ppo_policy
 
 proc emitF32(x: float32) {.inline.} =
   stdout.write($float64(x))

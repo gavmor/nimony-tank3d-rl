@@ -13,8 +13,8 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math]
-import tank3d_core, client_sim, ppo_policy, enet, match_coro, wan_replay, client_hud, sdl3_gpu
-import tank_client
+import game/sim/tank3d_core, game/sim/client_sim, training/ppo_policy, engine/net/enet, engine/net/match_coro, game/client/wan_replay, game/client/client_hud, engine/platform/sdl3_gpu
+import game/client/tank_client
 
 proc check(cond: bool; msg: string) =
   if not cond:

@@ -30,21 +30,21 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math, cmdline, strutils]
-import tank3d_core
-import client_sim
-import ppo_policy
-import enet
-import match_coro
-import sdl3_gpu
-import client_hud
-import gamepad
-import wan_replay
-import cgltf
-import vfx
+import game/sim/tank3d_core
+import game/sim/client_sim
+import training/ppo_policy
+import engine/net/enet
+import engine/net/match_coro
+import engine/platform/sdl3_gpu
+import game/client/client_hud
+import game/client/gamepad
+import game/client/wan_replay
+import engine/platform/cgltf
+import game/client/vfx
 when defined(hud):
-  import cimgui
+  import engine/platform/cimgui
 when defined(audio):
-  import audio_engine
+  import game/client/audio_engine
 
 const
   WinWInit = 1280

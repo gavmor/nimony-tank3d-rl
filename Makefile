@@ -104,6 +104,7 @@ DEPS_INC_NATIVE    := $(call TO_NATIVE_PATH,$(DEPS_INC))
 DEPS_LIB_NATIVE    := $(call TO_NATIVE_PATH,$(DEPS_LIB))
 CURDIR_NATIVE      := $(call TO_NATIVE_PATH,$(CURDIR))
 
+NIM_PATHS := -p:src -p:.
 CLIENT_BIN ?= ./build/tank_client$(EXE_EXT)
 CLIENT_FULL_BIN ?= ./build/tank_client_full$(EXE_EXT)
 
@@ -113,14 +114,14 @@ all: lib
 
 lib:
 	@mkdir -p build
-	$(NIMONY) c --app:lib --opt:speed $(C_PRESET) tank3d_vec_env.nim
+	$(NIMONY) c --app:lib --opt:speed $(C_PRESET) $(NIM_PATHS) src/training/vec_env/tank3d_vec_env.nim
 	@LIB_SRC=$$(find nimcache -name '$(NIM_LIB_NAME)' -o -name 'libtank3d_vec_env$(LIB_EXT)' | head -n 1); \
 	  test -n "$$LIB_SRC" || (echo "Error: $(NIM_LIB_NAME) not found in nimcache/" >&2; exit 1); \
 	  cp "$$LIB_SRC" "$(SHARED_LIB_OUT)"
 	@ls -lh "$(SHARED_LIB_OUT)"
 
 bench: lib
-	$(PYTHON) tank3d_env.py
+	$(PYTHON) src/training/vec_env/tank3d_env.py
 
 test-ctypes-env: lib
 	@printf '%s\n' \
@@ -154,43 +155,43 @@ test-ctypes-env: lib
 	  '    print(f"CTYPES VEC-ENV PARITY VERIFIED: 2x{n} envs x {steps} steps, {resets} auto-resets, in-place buffers & finite outputs OK")' \
 	  'finally:' \
 	  '    e1.close(); e2.close()' \
-	  | $(PYTHON) -
+	  | PYTHONPATH="src/training/vec_env$${PYTHONPATH:+:$$PYTHONPATH}" $(PYTHON) -
 
 es:
 	@mkdir -p build
-	$(NIMONY) c --opt:speed $(C_PRESET) -r tank3d_multilap.nim
+	$(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -r src/training/tank3d_multilap.nim
 
 ppo-native:
 	@mkdir -p build
-	$(NIMONY) c --opt:speed $(C_PRESET) -r train_ppo.nim
+	$(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -r src/training/train_ppo.nim
 
 ppo-blas:
 	@./scripts/check_prereqs.sh openblas
 	@mkdir -p build
-	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) -d:useBlas -d:blasParChunks -r train_ppo.nim
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -d:useBlas -d:blasParChunks -r src/training/train_ppo.nim
 
 ppo-blas-256:
 	@./scripts/check_prereqs.sh openblas
 	@mkdir -p build
-	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) -d:useBlas -d:blasParChunks -d:hid256 -r train_ppo.nim
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -d:useBlas -d:blasParChunks -d:hid256 -r src/training/train_ppo.nim
 
 ppo-bench:
 	@./scripts/check_prereqs.sh openblas
 	@mkdir -p build
-	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) -d:useBlas -d:blasParChunks -d:bench -r train_ppo.nim
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -d:useBlas -d:blasParChunks -d:bench -r src/training/train_ppo.nim
 
 ppo-selfplay:
 	@./scripts/check_prereqs.sh openblas
 	@mkdir -p build
-	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) -o:build/train_selfplay$(EXE_EXT) train_selfplay.nim
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -o:build/train_selfplay$(EXE_EXT) src/training/train_selfplay.nim
 	OPENBLAS_NUM_THREADS=1 ./build/train_selfplay$(EXE_EXT)
 
 ppo-native-n:
 	@mkdir -p build
-	$(NIMONY) n --opt:speed -r train_ppo.nim
+	$(NIMONY) n --opt:speed $(NIM_PATHS) -r src/training/train_ppo.nim
 
 ppo-torch: lib
-	$(PYTHON) train_ppo.py --num-envs 64 --total-steps 2000000
+	$(PYTHON) src/training/vec_env/train_ppo.py --num-envs 64 --total-steps 2000000
 
 BREW_EXTRA := $(filter-out $(SDL3_PREFIX_NATIVE),$(BREW_PREFIX))
 CLIENT_INC_LIST := $(if $(SDL3_PREFIX_NATIVE),$(SDL3_PREFIX_NATIVE)/include)$(if $(DEPS_INC_NATIVE),$(if $(SDL3_PREFIX_NATIVE),$(PATH_SEP))$(DEPS_INC_NATIVE))$(if $(BREW_EXTRA),$(if $(or $(SDL3_PREFIX_NATIVE),$(DEPS_INC_NATIVE)),$(PATH_SEP))$(BREW_EXTRA)/include)
@@ -203,13 +204,13 @@ CLIENT_ENV = CPATH="$(CLIENT_INC_LIST)$(if $(CLIENT_INC_LIST),$${CPATH:+$(PATH_S
 rollback:
 	@$(CLIENT_ENV) ./scripts/check_prereqs.sh enet
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -o:build/enet_rollback$(EXE_EXT) enet_rollback.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -o:build/enet_rollback$(EXE_EXT) tests/enet_rollback.nim
 	./build/enet_rollback$(EXE_EXT)
 
 wan-test:
 	@$(CLIENT_ENV) ./scripts/check_prereqs.sh enet
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -o:build/wan_test$(EXE_EXT) wan_test.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -o:build/wan_test$(EXE_EXT) tests/wan_test.nim
 	./build/wan_test$(EXE_EXT)
 
 shaders:
@@ -224,25 +225,25 @@ endif
 client: shaders
 	@$(CLIENT_ENV) ./scripts/check_prereqs.sh enet
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -o:build/tank_client$(EXE_EXT) tank_client.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -o:build/tank_client$(EXE_EXT) src/game/client/tank_client.nim
 	@ls -lh build/tank_client$(EXE_EXT)
 
 client-hud: shaders
 	@$(CLIENT_ENV) ./scripts/check_prereqs.sh enet
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -d:hud -o:build/tank_client_hud$(EXE_EXT) tank_client.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -d:hud -o:build/tank_client_hud$(EXE_EXT) src/game/client/tank_client.nim
 	@ls -lh build/tank_client_hud$(EXE_EXT)
 
 client-audio: shaders
 	@$(CLIENT_ENV) ./scripts/check_prereqs.sh enet
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -d:audio -o:build/tank_client_audio$(EXE_EXT) tank_client.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -d:audio -o:build/tank_client_audio$(EXE_EXT) src/game/client/tank_client.nim
 	@ls -lh build/tank_client_audio$(EXE_EXT)
 
 client-full: shaders
 	@$(CLIENT_ENV) ./scripts/check_prereqs.sh enet
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -d:hud -d:audio -o:build/tank_client_full$(EXE_EXT) tank_client.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -d:hud -d:audio -o:build/tank_client_full$(EXE_EXT) src/game/client/tank_client.nim
 	@ls -lh build/tank_client_full$(EXE_EXT)
 
 client-shot: client
@@ -324,14 +325,14 @@ client-wan-test: client wan-test
 
 test-vec-env: lib
 	@mkdir -p build
-	$(CC) -std=c11 -Wall -Wextra -Werror -I. tests/test_vec_env_c.c -Lbuild $(VEC_ENV_RPATH) -ltank3d_env -lm -o build/test_vec_env_c$(EXE_EXT)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Isrc/training/vec_env tests/test_vec_env_c.c -Lbuild $(VEC_ENV_RPATH) -ltank3d_env -lm -o build/test_vec_env_c$(EXE_EXT)
 	./build/test_vec_env_c$(EXE_EXT)
 	$(PYTHON) tests/test_vec_env_abi.py
 
 test-sdl3-abi:
 	@mkdir -p build
 	$(CC) -O2 -Wall -Wextra -I"$(SDL3_PREFIX_NATIVE)/include" -c tests/test_sdl3_abi_helper.c -o build/test_sdl3_abi_helper.o
-	$(CLIENT_ENV) $(NIMONY) c --nimcache:build/nc_sdl3_abi -p:. --passL:"$(CURDIR_NATIVE)/build/test_sdl3_abi_helper.o" -o:build/test_sdl3_abi$(EXE_EXT) tests/test_sdl3_abi.nim
+	$(CLIENT_ENV) $(NIMONY) c --nimcache:build/nc_sdl3_abi $(NIM_PATHS) --passL:"$(CURDIR_NATIVE)/build/test_sdl3_abi_helper.o" -o:build/test_sdl3_abi$(EXE_EXT) tests/test_sdl3_abi.nim
 	./build/test_sdl3_abi$(EXE_EXT)
 
 test-cgltf:
@@ -343,7 +344,7 @@ test-cgltf:
 
 test-wave1-client: client
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -d:audio -p:. -o:build/test_wave1_client$(EXE_EXT) tests/test_wave1_client.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -d:audio $(NIM_PATHS) -o:build/test_wave1_client$(EXE_EXT) tests/test_wave1_client.nim
 	./build/test_wave1_client$(EXE_EXT)
 	@rm -f build/ci_gpu_fail.ppm
 	! SDL_VIDEODRIVER=offscreen SDL_GPU_DRIVER=nonexistent $(CLIENT_BIN) --headless-shot:build/ci_gpu_fail.ppm --steps:5
@@ -353,48 +354,48 @@ test-wave1: test-vec-env test-sdl3-abi test-cgltf test-wave1-client
 
 test-audio-dedup:
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_audio_dedup -d:audio -p:. -o:build/test_audio_dedup$(EXE_EXT) tests/test_audio_dedup.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_audio_dedup -d:audio $(NIM_PATHS) -o:build/test_audio_dedup$(EXE_EXT) tests/test_audio_dedup.nim
 	./build/test_audio_dedup$(EXE_EXT)
 
 test-wave2-net:
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave2_net -p:. -o:build/test_wave2_net$(EXE_EXT) tests/test_wave2_net.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave2_net $(NIM_PATHS) -o:build/test_wave2_net$(EXE_EXT) tests/test_wave2_net.nim
 	./build/test_wave2_net$(EXE_EXT)
 
 test-wave2-replay: client
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave2_replay -p:. -o:build/test_wave2_replay$(EXE_EXT) tests/test_wave2_replay.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave2_replay $(NIM_PATHS) -o:build/test_wave2_replay$(EXE_EXT) tests/test_wave2_replay.nim
 	./build/test_wave2_replay$(EXE_EXT)
 
 test-wave2-events:
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave2_events -d:audio -p:. -o:build/test_wave2_events$(EXE_EXT) tests/test_wave2_events.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave2_events -d:audio $(NIM_PATHS) -o:build/test_wave2_events$(EXE_EXT) tests/test_wave2_events.nim
 	./build/test_wave2_events$(EXE_EXT)
 
 test-wave2: test-audio-dedup test-wave2-net test-wave2-replay test-wave2-events
 
 test-gltf-nodes: client
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_gltf_nodes -p:. -o:build/test_gltf_nodes$(EXE_EXT) tests/test_gltf_nodes.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_gltf_nodes $(NIM_PATHS) -o:build/test_gltf_nodes$(EXE_EXT) tests/test_gltf_nodes.nim
 	./build/test_gltf_nodes$(EXE_EXT)
 
 test-cross-os-hash:
 	@mkdir -p build
-	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_cross_os_hash -p:. -o:build/test_cross_os_hash$(EXE_EXT) tests/test_cross_os_hash.nim
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_cross_os_hash $(NIM_PATHS) -o:build/test_cross_os_hash$(EXE_EXT) tests/test_cross_os_hash.nim
 	./build/test_cross_os_hash$(EXE_EXT)
 
 test-wave4-ppo:
 	@mkdir -p build
-	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ppo_sc -p:. -o:build/test_wave4_ppo_sc$(EXE_EXT) tests/test_wave4_ppo.nim
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ppo_sc $(NIM_PATHS) -o:build/test_wave4_ppo_sc$(EXE_EXT) tests/test_wave4_ppo.nim
 	./build/test_wave4_ppo_sc$(EXE_EXT)
-	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ppo_blas -d:useBlas -d:blasParChunks -p:. -o:build/test_wave4_ppo_blas$(EXE_EXT) tests/test_wave4_ppo.nim
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ppo_blas -d:useBlas -d:blasParChunks $(NIM_PATHS) -o:build/test_wave4_ppo_blas$(EXE_EXT) tests/test_wave4_ppo.nim
 	OPENBLAS_NUM_THREADS=1 ./build/test_wave4_ppo_blas$(EXE_EXT)
-	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ppo_blas256 -d:useBlas -d:blasParChunks -d:hid256 -p:. -o:build/test_wave4_ppo_blas256$(EXE_EXT) tests/test_wave4_ppo.nim
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ppo_blas256 -d:useBlas -d:blasParChunks -d:hid256 $(NIM_PATHS) -o:build/test_wave4_ppo_blas256$(EXE_EXT) tests/test_wave4_ppo.nim
 	OPENBLAS_NUM_THREADS=1 ./build/test_wave4_ppo_blas256$(EXE_EXT)
 
 test-ppo-loader:
 	@mkdir -p build
-	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_ppo_policy_loader -p:. -o:build/test_ppo_policy_loader$(EXE_EXT) tests/test_ppo_policy_loader.nim
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_ppo_policy_loader $(NIM_PATHS) -o:build/test_ppo_policy_loader$(EXE_EXT) tests/test_ppo_policy_loader.nim
 	./build/test_ppo_policy_loader$(EXE_EXT)
 
 test-train-ppo-py:
@@ -402,22 +403,22 @@ test-train-ppo-py:
 
 test-wave4-selfplay:
 	@mkdir -p build
-	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) -o:build/train_selfplay$(EXE_EXT) train_selfplay.nim
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) $(NIM_PATHS) -o:build/train_selfplay$(EXE_EXT) src/training/train_selfplay.nim
 	OPENBLAS_NUM_THREADS=1 ./build/train_selfplay$(EXE_EXT) --eval-only
 	OPENBLAS_NUM_THREADS=1 ./build/train_selfplay$(EXE_EXT) --grad-check
-	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_selfplay -p:. -o:build/test_wave4_selfplay$(EXE_EXT) tests/test_wave4_selfplay.nim
+	OPENBLAS_NUM_THREADS=1 $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_selfplay $(NIM_PATHS) -o:build/test_wave4_selfplay$(EXE_EXT) tests/test_wave4_selfplay.nim
 	OPENBLAS_NUM_THREADS=1 ./build/test_wave4_selfplay$(EXE_EXT)
 
 test-wave4-ars:
 	@mkdir -p build
-	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ars -p:. -o:build/test_wave4_ars$(EXE_EXT) tests/test_wave4_ars.nim
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave4_ars $(NIM_PATHS) -o:build/test_wave4_ars$(EXE_EXT) tests/test_wave4_ars.nim
 	./build/test_wave4_ars$(EXE_EXT)
 
 test-wave4: test-wave4-ppo test-ppo-loader test-train-ppo-py test-wave4-selfplay test-wave4-ars
 
 soil-sweep:
 	@mkdir -p build
-	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_soil_sweep -p:. -o:build/soil_sweep$(EXE_EXT) soil_sweep.nim
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_soil_sweep $(NIM_PATHS) -o:build/soil_sweep$(EXE_EXT) src/training/soil_sweep.nim
 	./build/soil_sweep$(EXE_EXT)
 
 test-play-html:
@@ -426,12 +427,12 @@ test-play-html:
 
 test-wave5-physics:
 	@mkdir -p build
-	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave5_physics -p:. -o:build/test_wave5_physics$(EXE_EXT) tests/test_wave5_physics.nim
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave5_physics $(NIM_PATHS) -o:build/test_wave5_physics$(EXE_EXT) tests/test_wave5_physics.nim
 	./build/test_wave5_physics$(EXE_EXT)
 
 test-wave5-graphics-audio: shaders client client-full
 	@mkdir -p build
-	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave5_gfx_audio -d:audio -p:. -o:build/test_wave5_graphics_audio$(EXE_EXT) tests/test_wave5_graphics_audio.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave5_gfx_audio -d:audio $(NIM_PATHS) -o:build/test_wave5_graphics_audio$(EXE_EXT) tests/test_wave5_graphics_audio.nim
 	./build/test_wave5_graphics_audio$(EXE_EXT)
 
 test-wave5: test-play-html test-wave5-physics test-wave5-graphics-audio

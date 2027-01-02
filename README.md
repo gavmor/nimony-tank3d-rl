@@ -76,30 +76,21 @@ Rather than relying on runtime assertions or defensive null checks, this repo en
 
 ## Repository Layout
 
+All Nimony source modules live under `src/` with explicit hierarchical imports (`-p:src -p:.`) and a CI-enforced one-way dependency DAG (`src/engine/` never imports `game/` or `training/`; `src/game/sim/` never imports `engine/`, `game/client/`, or `training/`):
+
 | Path | Description |
 | :--- | :--- |
-| `tank3d_core.nim` | Shared 6-DOF tracked tank physics, 2.5D multi-pass Bekker–Wong soil grid (`SoilParams`, `{.passC: "-ffp-contract=off".}`), `sampleSoilObs`, zero-copy `buildObsCore`, and `stepSlotCapture` |
-| `client_sim.nim` | Headless deterministic 2-tank + HE crater + `memcpy` rollback + `SimBackend` concept + `func interpolate` (`RenderState`) + `SimFrame`/`Meters`/`Radians` + stack-allocated `AudioQueue` |
-| `tank_client.nim` | Cross-platform `SDL3` + `SDL_gpu` client (Vulkan/Metal/D3D12, hardware PCF shadows, glTF 2.0 tanks, rollback smoothing, `--soil-preset`, `--centerline`, live ENet `--host`/`--join`, `--record-rep`/`--play-rep`, `--record-rgba`, `--shot-on-phase`) |
-| `sdl3_gpu.nim` | Pure-Nimony strict non-nil `importc` binding to SDL3 windowing, input, `SDL_Gamepad`, and `SDL_gpu` (0 C shim, ABI-verified against SDL `3.4.22` headers) |
-| `client_hud.nim` / `cimgui.nim` | Compile-time gated (`-d:hud`) Dear ImGui `v1.93.1` HUD: main menu, Host/Join/room picker, live offline Bekker–Wong `fieldPairs` soil sandbox, Yaw Assist / Centerline Grid toggles, race podium, and rematch overlay (`third_party/cimgui_sdl3.cpp`) |
-| `miniaudio.nim` / `audio_engine.nim` | Compile-time gated (`-d:audio`) `MonoPcm[N]` CTFE waveforms, move-only `VoicePool[N]`, `ArenaDiag` (`80 m`) compile-time rolloff, and `SimFrame`-deduplicated `miniaudio 0.11.26` 3D spatializer (`third_party/miniaudio_shim.c`) |
-| `cgltf.nim` / `assets/tank.glb` | Thin `cgltf.h` v1.15 loader (`third_party/cgltf_shim.c`) + CC0 procedural glTF 2.0 articulated tank generator (`scripts/gen_tank_glb.py`) |
-| `vfx.nim` | Pure client-side stack-allocated (`array[256, Particle]`) mud spray, muzzle flash, and HE smoke/ember VFX synced to `SimFrame` |
-| `gamepad.nim` | Move-only RAII `SDL_Gamepad` hot-plug controller (WASD-style + twin-stick) & rollback-safe `SimFrame` rumble haptics |
-| `match_coro.nim` | Exhaustive `NetSession` sum type + non-blocking 30 Hz `.passive` coroutine lobby, deterministic 32-bit FNV-1a room-code/protocol filter (non-cryptographic), 3-2-1 countdown, and rematch voting |
-| `wan_replay.nim` / `wan_test.nim` | GGPO `--input-delay`, clock-drift pacing, 60-frame FNV-1a64 desync detector, `.rep` replay recorder/player (preserving `SoilParams` & `centerlineStart`), and 1,200-frame simulated WAN stress test |
-| `ppo_policy.nim` | Definition-site checked `Policy` concept + fail-closed IEEE-754 finiteness loader for legacy headerless (`Hid=48`/`Hid=256`) and versioned `PPO2` duel weights |
-| `train_ppo.nim` / `train_selfplay.nim` | Solo PPO trainer (`-d:useBlas -d:blasParChunks -d:hid256`) and 2-tank competitive self-play PPO trainer (`assets/ppo_weights_h256_duel.bin`) |
-| `soil_sweep.nim` | Zero-heap `||<`-parallel 3D `SoilParams` sweep harness benchmarking mud sinkage, belly drag, stalls, gate throughput, and rut/rim geometry across presets & formations (`make soil-sweep`) |
-| `tank3d_vec_env.nim` / `tank3d_env.py` / `train_ppo.py` | Cross-platform C-ABI shared library (`tank3d_step` + `tank3d_step_ex`), Python `ctypes`/NumPy/PyTorch wrapper, and validated PyTorch PPO trainer |
-| `tank3d_multilap.nim` | Pure-Nimony Augmented Random Search (ARS) trainer with 0-ULP `tank3d_core.stepSlot` scoring parity and bitwise serial-vs-`||<` determinism |
-| `openblas.nim` / `enet.nim` | Minimal cross-platform `importc` bindings to `cblas_sgemm` (`11 LOC`) and `libenet` (`76 LOC`) |
-| `enet_rollback.nim` | 2-peer loopback UDP GGPO-style deterministic `memcpy` rollback verifier + micro-benchmarks |
-| `shaders/` | GLSL 450 shaders (`terrain.{vert,frag}`, `mesh.{vert,frag}`, `shadow.frag`) compiled to `.spv`, `.msl`, and `.dxil` with hardware `sampler2DShadow` PCF & dynamic `textureSize` |
+| `src/engine/platform/` | Strictly game-agnostic C-ABI wrappers: `sdl3_gpu.nim` (SDL3 + `SDL_gpu` + `SDL_Gamepad`), `cgltf.nim` (`cgltf.h` v1.15), `cimgui.nim` (Dear ImGui `v1.93.1`) |
+| `src/engine/net/` | Strictly game-agnostic networking: `enet.nim` (`76 LOC` `importc` to `libenet`), `match_coro.nim` (exhaustive `NetSession` + 30 Hz `.passive` coroutine lobby, room-code filter, countdown & rematch) |
+| `src/game/sim/` | Pure deterministic leaf simulation (zero GPU/OS/I/O deps, guarded by `plugins/check_sim_purity.nim`): `tank3d_core.nim` (6-DOF Bekker–Wong physics, `SoilParams`, zero-copy `buildObsCore`, `stepSlotCapture`) & `client_sim.nim` (2-tank + HE craters, `memcpy` rollback, `SimBackend`, `interpolate`, `SimFrame`/`Meters`/`Radians`, `AudioQueue`) |
+| `src/game/client/` | Native 3D client & presentation: `tank_client.nim` (Vulkan/Metal/D3D12, hardware PCF shadows, glTF 2.0, CLI `--soil-preset`/`--centerline`, `TANK3D_DATA_DIR`), `client_hud.nim` (`-d:hud` `fieldPairs` soil sandbox), `miniaudio.nim` / `audio_engine.nim` (`-d:audio` `MonoPcm[N]` + `VoicePool[N]` + `80 m` rolloff), `gamepad.nim`, `vfx.nim`, `wan_replay.nim` |
+| `src/training/` | RL trainers & sweeps: `ppo_policy.nim` (`Policy` concept + fail-closed finiteness loader), `openblas.nim` (`11 LOC` `cblas_sgemm`), `train_ppo.nim`, `train_selfplay.nim`, `tank3d_multilap.nim` (ARS), `soil_sweep.nim` (`||<`-parallel 3D `SoilParams` sweep) |
+| `src/training/vec_env/` | Cross-platform C-ABI RL library & Python stack: `tank3d_vec_env.nim`, `tank3d_vec_env.h` (`tank3d_step` + `tank3d_step_ex`), `tank3d_env.py`, `train_ppo.py` |
+| `assets/` / `shaders/` | Runtime `assets/tank.glb`, `assets/ppo_weights_*.bin`, and shared GLSL 450 `shaders/` (`terrain.{vert,frag}`, `mesh.{vert,frag}`, `shadow.frag` → `.spv`/`.msl`/`.dxil`) |
+| `third_party/` | Thin C/C++ shims (`cimgui_sdl3.cpp`, `miniaudio_shim.c`, `cgltf_shim.c`) and libc-only single-file Linux ELF stub (`selfbundle_stub.c`) |
 | `plugins/check_sim_purity.nim` | Live Nimony NIF template plugin rejecting direct denylisted alloc/RNG/clock/IO/GPU/HUD/audio calls inside `deterministicSim:` blocks (tree-local, not call-graph) |
-| `scripts/` | `build_deps.sh`, `trusted_digests.sha256`, `verify_sha256.sh`, `check_prereqs.sh`, `compile_shaders.sh`, `test_invariants.sh`, `check_flmm.py`, `check_cpu_baseline.py`, `verify_ppm.py`, `export_play_weights.py`, `gen_tank_glb.py`, `render_duel_video.sh`, `package_release{,_macos,_win}.sh` |
-| `tests/` | 23 automated regression, ABI, determinism, gradient, browser-parity, physics, supply-chain, and Makefile portability test suites (`make test-wave1`..`test-wave6`) |
+| `tests/` | `enet_rollback.nim`, `wan_test.nim`, plus 23 automated regression, ABI, determinism, gradient, browser-parity, physics, supply-chain, and Makefile portability test suites (`make test-wave1`..`test-wave6`) |
+| `scripts/` | `build_deps.sh`, `trusted_digests.sha256`, `verify_sha256.sh`, `check_prereqs.sh`, `compile_shaders.sh`, `test_invariants.sh`, `check_flmm.py`, `check_cpu_baseline.py`, `verify_ppm.py`, `export_play_weights.py`, `gen_tank_glb.py`, `render_duel_video.sh`, `build_linux_singlefile.sh`, `package_release{,_macos,_win}.sh` |
 | `docs/` | Empirical & engineering audit reports: [`threat_model.md`](docs/threat_model.md), [`supply_chain.md`](docs/supply_chain.md), [`soil_sweep_report.md`](docs/soil_sweep_report.md), [`selfplay_diagnostics.md`](docs/selfplay_diagnostics.md), [`ars_eval_report.md`](docs/ars_eval_report.md), [`play_html_parity.md`](docs/play_html_parity.md), [`shadow_audio_investigation.md`](docs/shadow_audio_investigation.md) |
 | `.github/workflows/ci-release.yml` | 3-OS CI & automated release pipeline (`ubuntu-24.04`, `macos-latest` arm64, `windows-2022` x86_64) with SHA-256 download verification & cross-OS hash comparison |
 | `play.html` | Self-contained zero-dependency 3D WebGL browser tank racer (WASD+Mouse vs embedded Q8 `H256`/`H48` PPO AI, WebGL shader/context-loss handling, Nimony physics parity) |

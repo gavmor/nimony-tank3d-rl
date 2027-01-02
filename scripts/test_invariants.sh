@@ -43,7 +43,7 @@ expect_compile_error() {
   local file="$3"
   local nc="$TMP_DIR/nc_${name}"
   local out
-  if out="$("$NIMONY" c --nimcache:"$(to_nim_path "$nc")" -p:"$REPO_NIM" "$(to_nim_path "$file")" 2>&1)"; then
+  if out="$("$NIMONY" c --nimcache:"$(to_nim_path "$nc")" -p:"$REPO_NIM/src" -p:"$REPO_NIM" "$(to_nim_path "$file")" 2>&1)"; then
     echo "FAIL [$name]: expected compile error matching '$pattern', but compilation succeeded!" >&2
     exit 1
   fi
@@ -61,7 +61,7 @@ expect_compile_ok() {
   local nc="$TMP_DIR/nc_${name}"
   local bin="$TMP_DIR/bin_${name}"
   local out
-  if ! out="$("$NIMONY" c --nimcache:"$(to_nim_path "$nc")" -p:"$REPO_NIM" -o:"$(to_nim_path "$bin")" "$(to_nim_path "$file")" 2>&1)"; then
+  if ! out="$("$NIMONY" c --nimcache:"$(to_nim_path "$nc")" -p:"$REPO_NIM/src" -p:"$REPO_NIM" -o:"$(to_nim_path "$bin")" "$(to_nim_path "$file")" 2>&1)"; then
     echo "FAIL [$name]: expected clean compilation, but compilation failed:" >&2
     echo "$out" | tail -n 20 >&2
     exit 1
@@ -71,7 +71,7 @@ expect_compile_ok() {
 
 # 1. MonoPcm[N] enforcement
 cat << 'EOF' > "$TMP_DIR/t1_mono.nim"
-import miniaudio
+import game/client/miniaudio
 proc main() =
   var eng = initMaEngine(true)
   var rawBuf = default(array[32, float32])
@@ -83,7 +83,7 @@ expect_compile_error "mono_pcm" "expected: MonoPcm" "$TMP_DIR/t1_mono.nim"
 
 # 2. Move-only VoicePool / SpatialVoice (=copy deleted)
 cat << 'EOF' > "$TMP_DIR/t2_copy.nim"
-import miniaudio, tank3d_core
+import game/client/miniaudio, game/sim/tank3d_core
 const W = MonoPcm[8]([0.0'f32, 0.1'f32, 0.2'f32, 0.3'f32, 0.4'f32, 0.5'f32, 0.6'f32, 0.7'f32])
 proc main() =
   var eng = initMaEngine(true)
@@ -97,7 +97,7 @@ expect_compile_error "move_only_pool" "'=dup' is not available for type <VoicePo
 
 # 3. Strict non-nil ptr enforcement
 cat << 'EOF' > "$TMP_DIR/t3_nilptr.nim"
-import sdl3_gpu
+import engine/platform/sdl3_gpu
 proc main() =
   let dev = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan")
   SDL_DestroyGPUDevice(dev)
@@ -107,7 +107,7 @@ expect_compile_error "strict_non_nil" "cannot prove expression is not nil" "$TMP
 
 # 4. Definition-site Policy concept enforcement
 cat << 'EOF' > "$TMP_DIR/t4_policy.nim"
-import tank3d_core, ppo_policy
+import game/sim/tank3d_core, training/ppo_policy
 type BrokenBot = object
   speed: float32
 proc main() =
@@ -119,7 +119,7 @@ expect_compile_error "policy_concept" "BrokenBot does not match constraint Polic
 
 # 5. Distinct Radians unit enforcement
 cat << 'EOF' > "$TMP_DIR/t5_radians.nim"
-import client_sim
+import game/sim/client_sim
 proc main() =
   discard angleDiff(90.0'f32, 0.0'f32)
 main()
@@ -128,7 +128,7 @@ expect_compile_error "distinct_radians" "expected: Radians but got: float32" "$T
 
 # 6a. Live NIF compiler plugin: heap allocation (`newSeq`)
 cat << 'EOF' > "$TMP_DIR/t6a_nif_newseq.nim"
-import client_sim
+import game/sim/client_sim
 proc badStep(): seq[int] =
   deterministicSim:
     result = newSeq[int](64)
@@ -138,7 +138,7 @@ expect_compile_error "nif_sim_purity" "deterministicSim violation: forbidden cal
 
 # 6b. Live NIF compiler plugin: heap resizing via command-call syntax (`CmdX` `setLen`)
 cat << 'EOF' > "$TMP_DIR/t6b_nif_setlen_cmd.nim"
-import client_sim
+import game/sim/client_sim
 proc badResize(s: var seq[int]) =
   deterministicSim:
     setLen s, 4
@@ -150,7 +150,7 @@ expect_compile_error "nif_sim_purity_cmd" "deterministicSim violation: forbidden
 # 6c. Live NIF compiler plugin: non-deterministic RNG (`std/random.rand`)
 cat << 'EOF' > "$TMP_DIR/t6c_nif_rng.nim"
 import std / random
-import client_sim
+import game/sim/client_sim
 proc badRng(): int =
   deterministicSim:
     result = rand(10)
@@ -161,7 +161,7 @@ expect_compile_error "nif_sim_purity_rng" "deterministicSim violation: forbidden
 # 6d. Live NIF compiler plugin: wall-clock time (`std/times.getTime`)
 cat << 'EOF' > "$TMP_DIR/t6d_nif_time.nim"
 import std / times
-import client_sim
+import game/sim/client_sim
 proc badClock(): Time =
   deterministicSim:
     result = getTime()
@@ -172,7 +172,7 @@ expect_compile_error "nif_sim_purity_time" "deterministicSim violation: forbidde
 # 6e. Live NIF compiler plugin: stdout/IO presentation (`std/syncio.echo` -> `CmdX` `write`)
 cat << 'EOF' > "$TMP_DIR/t6e_nif_io.nim"
 import std / syncio
-import client_sim
+import game/sim/client_sim
 proc badIo() =
   deterministicSim:
     echo "impure"
@@ -182,7 +182,7 @@ expect_compile_error "nif_sim_purity_io" "deterministicSim violation: forbidden 
 
 # 6f. Live NIF compiler plugin: FFI/GPU presentation (`SDL_AcquireGPUCommandBuffer`)
 cat << 'EOF' > "$TMP_DIR/t6f_nif_gpu.nim"
-import client_sim, sdl3_gpu
+import game/sim/client_sim, engine/platform/sdl3_gpu
 proc badGpu(dev: ptr SDL_GPUDevice) =
   deterministicSim:
     discard SDL_AcquireGPUCommandBuffer(dev)
@@ -195,7 +195,7 @@ expect_compile_error "nif_sim_purity_gpu" "deterministicSim violation: forbidden
 
 # 6g. Live NIF compiler plugin positive control: valid deterministicSim block compiles cleanly
 cat << 'EOF' > "$TMP_DIR/t6g_nif_valid.nim"
-import client_sim
+import game/sim/client_sim
 proc goodStep(w: var ClientWorld; q: var AudioQueue): uint64 =
   deterministicSim:
     let inp = packInput(0.5'f32, 0.5'f32, Radians(0.0'f32), false, false, false)
@@ -213,7 +213,7 @@ expect_compile_ok "nif_sim_purity_valid" "$TMP_DIR/t6g_nif_valid.nim"
 
 # 7a. Definition-site SimBackend concept: missing requirement (`stateHash` omitted)
 cat << 'EOF' > "$TMP_DIR/t7a_simbackend_missing.nim"
-import client_sim
+import game/sim/client_sim
 type BrokenBackend = object
   frame: uint32
 proc stepSim(b: var BrokenBackend; inp0, inp1: NetInput; q: var AudioQueue; isResim: bool) =
@@ -234,7 +234,7 @@ expect_compile_error "sim_backend_missing" "BrokenBackend does not match constra
 
 # 7b. Definition-site SimBackend concept: mismatched signature (`stateHash` returns int)
 cat << 'EOF' > "$TMP_DIR/t7b_simbackend_mismatch.nim"
-import client_sim
+import game/sim/client_sim
 type MismatchBackend = object
   frame: uint32
 proc stepSim(b: var MismatchBackend; inp0, inp1: NetInput; q: var AudioQueue; isResim: bool) =
@@ -257,7 +257,7 @@ expect_compile_error "sim_backend_mismatch" "MismatchBackend does not match cons
 
 # 7c. Definition-site SimBackend concept positive control (`ClientWorld`)
 cat << 'EOF' > "$TMP_DIR/t7c_simbackend_valid.nim"
-import client_sim
+import game/sim/client_sim
 proc main() =
   var cur = default(ClientWorld)
   var prev = default(ClientWorld)
@@ -273,7 +273,7 @@ expect_compile_ok "sim_backend_valid" "$TMP_DIR/t7c_simbackend_valid.nim"
 
 # 8. Move-only GamepadHandle (=copy deleted)
 cat << 'EOF' > "$TMP_DIR/t8_gamepad_copy.nim"
-import gamepad
+import game/client/gamepad
 proc main() =
   var g1 = openFirstGamepad()
   var g2 = g1
@@ -283,7 +283,43 @@ main()
 EOF
 expect_compile_error "move_only_gamepad" "'=dup' is not available for type <GamepadHandle>" "$TMP_DIR/t8_gamepad_copy.nim"
 
-# 9. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
+# 9. One-way module architecture DAG enforcement (`src/engine/` & `src/game/sim/`)
+"$PYTHON_BIN" - "$REPO_NIM" << 'PY'
+import re
+import sys
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+engine_files = sorted((repo / "src" / "engine").rglob("*.nim"))
+sim_files = sorted((repo / "src" / "game" / "sim").rglob("*.nim"))
+if not engine_files:
+    sys.exit("FAIL [arch_dag]: zero .nim files found under src/engine/")
+if not sim_files:
+    sys.exit("FAIL [arch_dag]: zero .nim files found under src/game/sim/")
+
+imp_re = re.compile(r'^\s*(import|from)\b(.+?)(?:#.*)?$')
+violations = []
+
+for path in engine_files:
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        m = imp_re.match(line)
+        if m and re.search(r'\b(game|training)/', m.group(2)):
+            violations.append(f"{path.relative_to(repo)}:{lineno}: forbidden upward import in src/engine/: {line.strip()}")
+
+for path in sim_files:
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        m = imp_re.match(line)
+        if m and re.search(r'\b(engine|game/client|training)/', m.group(2)):
+            violations.append(f"{path.relative_to(repo)}:{lineno}: forbidden impure import in src/game/sim/: {line.strip()}")
+
+if violations:
+    for v in violations:
+        print(f"FAIL [arch_dag]: {v}", file=sys.stderr)
+    sys.exit(1)
+print(f"PASS [arch_dag]: one-way import DAG verified ({len(engine_files)} engine modules, {len(sim_files)} leaf sim modules)")
+PY
+
+# 10. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
 "$PYTHON_BIN" "$REPO_NIM/scripts/check_flmm.py" --repo "$REPO_NIM" --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
 
-echo "ALL 16 COMPILE-TIME INVARIANT PROOFS (14 NEGATIVE + 2 POSITIVE) + 5/5 FLMM GATE PASSED!"
+echo "ALL 16 COMPILE-TIME INVARIANT PROOFS (14 NEGATIVE + 2 POSITIVE) + ARCH DAG + 5/5 FLMM GATE PASSED!"

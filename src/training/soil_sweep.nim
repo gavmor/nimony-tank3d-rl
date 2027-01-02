@@ -6,7 +6,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math, monotimes, parfor]
-import tank3d_core, client_sim, ppo_policy
+import game/sim/tank3d_core, game/sim/client_sim, training/ppo_policy
 
 const
   MaxSweepSteps* = EpisodeSteps  # 1260 steps (42s @ 30 Hz, canonical RL episode horizon)

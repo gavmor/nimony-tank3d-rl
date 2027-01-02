@@ -2,7 +2,7 @@
 # Build: nimony c --app:lib --opt:speed tank3d_vec_env.nim
 
 import std / parfor
-import tank3d_core
+import game/sim/tank3d_core
 
 type
   VecEnvBatch = object

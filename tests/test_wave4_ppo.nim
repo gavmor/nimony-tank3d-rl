@@ -9,7 +9,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math, monotimes]
-import tank3d_core, ppo_policy, train_ppo
+import game/sim/tank3d_core, training/ppo_policy, training/train_ppo
 
 proc check(cond: bool; msg: string) =
   if not cond:

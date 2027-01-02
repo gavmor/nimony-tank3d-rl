@@ -16,7 +16,7 @@
 #     allocation or validation overhead.
 
 import std / [syncio, math]
-import tank3d_core, client_sim
+import game/sim/tank3d_core, game/sim/client_sim
 
 const
   Ppo2Magic* = 0x50504F32'u32  # "PPO2"

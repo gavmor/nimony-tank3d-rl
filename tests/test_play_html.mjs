@@ -729,13 +729,13 @@ function runNimonyPhysicsRef() {
     : 'nimony';
   const needBuild = !fs.existsSync(PHYS_REF_BIN) ||
     fs.statSync(PHYS_REF_SRC).mtimeMs > fs.statSync(PHYS_REF_BIN).mtimeMs ||
-    fs.statSync(path.join(REPO_ROOT, 'tank3d_core.nim')).mtimeMs > fs.statSync(PHYS_REF_BIN).mtimeMs ||
-    fs.statSync(path.join(REPO_ROOT, 'client_sim.nim')).mtimeMs > fs.statSync(PHYS_REF_BIN).mtimeMs;
+    fs.statSync(path.join(REPO_ROOT, 'src', 'game', 'sim', 'tank3d_core.nim')).mtimeMs > fs.statSync(PHYS_REF_BIN).mtimeMs ||
+    fs.statSync(path.join(REPO_ROOT, 'src', 'game', 'sim', 'client_sim.nim')).mtimeMs > fs.statSync(PHYS_REF_BIN).mtimeMs;
   if (needBuild) {
     fs.mkdirSync(path.join(REPO_ROOT, 'build'), { recursive: true });
     execFileSync(
       nimonyBin,
-      ['c', '--opt:speed', '--nimcache:build/nc_play_phys_ref', '-p:.', `-o:${PHYS_REF_BIN}`, PHYS_REF_SRC],
+      ['c', '--opt:speed', '--nimcache:build/nc_play_phys_ref', '-p:src', '-p:.', `-o:${PHYS_REF_BIN}`, PHYS_REF_SRC],
       { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'] }
     );
   }

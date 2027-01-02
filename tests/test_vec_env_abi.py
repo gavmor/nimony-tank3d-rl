@@ -29,8 +29,9 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+VEC_ENV_DIR = REPO_ROOT / "src" / "training" / "vec_env"
+if str(VEC_ENV_DIR) not in sys.path:
+    sys.path.insert(0, str(VEC_ENV_DIR))
 
 import tank3d_env  # noqa: E402
 from tank3d_env import Tank3DVecEnv  # noqa: E402
@@ -504,7 +505,7 @@ class TestIssue70LifecycleAndConcurrency(unittest.TestCase):
             "e1.close(); e2.close()\n"
         )
         env_vars = dict(os.environ)
-        env_vars["PYTHONPATH"] = str(REPO_ROOT)
+        env_vars["PYTHONPATH"] = str(VEC_ENV_DIR)
         proc = subprocess.run(
             [sys.executable, "-c", probe],
             cwd=str(REPO_ROOT),

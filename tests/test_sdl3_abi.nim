@@ -3,7 +3,7 @@
 # plus runtime omitted-field zero-initialization after 0xA5 byte poisoning.
 
 import std/syncio
-import sdl3_gpu
+import engine/platform/sdl3_gpu
 
 type
   AbiFieldLayout = object

@@ -5,7 +5,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / math
-import tank3d_core
+import game/sim/tank3d_core
 
 template deterministicSim*(body: typed) {.plugin: "plugins/check_sim_purity".}
 

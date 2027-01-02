@@ -13,10 +13,10 @@
 #   -d:blasThreads4   -> Call openblas_set_num_threads(4) at startup
 
 import std / [syncio, math, monotimes, parfor, assertions]
-import tank3d_core
+import game/sim/tank3d_core
 when defined(useBlas):
   import std / envvars
-  import openblas
+  import training/openblas
 
 const
   Hid* = when defined(hid256): 256 else: 48

@@ -20,7 +20,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math, monotimes]
-import tank3d_core, client_sim, ppo_policy
+import game/sim/tank3d_core, game/sim/client_sim, training/ppo_policy
 
 const
   TmpPath = "/tmp/nimony_test_ppo_policy_loader.bin"

@@ -22,7 +22,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math]
-import tank3d_core, client_sim, ppo_policy, sdl3_gpu, gamepad, vfx, audio_engine
+import game/sim/tank3d_core, game/sim/client_sim, training/ppo_policy, engine/platform/sdl3_gpu, game/client/gamepad, game/client/vfx, game/client/audio_engine
 
 const
   SdlHdr = "<SDL3/SDL.h>"

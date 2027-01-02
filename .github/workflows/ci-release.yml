@@ -99,11 +99,13 @@ jobs:
 
       - name: Verify zero lenientnils pragmas across repository
         run: |
-          if grep -rn '{\.feature:.*"lenientnils"' *.nim; then
+          NIM_COUNT="$(find src tests plugins examples -name '*.nim' | wc -l)"
+          test "$NIM_COUNT" -gt 0
+          if grep -rn --include='*.nim' '{\.feature:.*"lenientnils"' src tests plugins examples; then
             echo "ERROR: lenientnils pragma found!" >&2
             exit 1
           fi
-          echo "Verified: zero lenientnils pragmas."
+          echo "Verified: zero lenientnils pragmas across $NIM_COUNT .nim files."
 
       - name: Build & verify C-ABI RL library, ctypes vec-env, ENet rollback, OpenBLAS PPO bench & self-play duel policy
         run: |
@@ -112,7 +114,7 @@ jobs:
           make test-ctypes-env
           make rollback
           make ppo-bench
-          OPENBLAS_NUM_THREADS=1 nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/train_selfplay train_selfplay.nim
+          OPENBLAS_NUM_THREADS=1 nimony c --opt:speed --cpuPreset:x86-64-v3 -p:src -p:. -o:build/train_selfplay src/training/train_selfplay.nim
           OPENBLAS_NUM_THREADS=1 ./build/train_selfplay --eval-only
 
       - name: Run cross-OS deterministic simulation hash probe (Linux x86_64)
@@ -274,10 +276,13 @@ jobs:
 
       - name: Verify zero lenientnils pragmas across repository
         run: |
-          if grep -rn '{\.feature:.*"lenientnils"' *.nim; then
+          NIM_COUNT="$(find src tests plugins examples -name '*.nim' | wc -l)"
+          test "$NIM_COUNT" -gt 0
+          if grep -rn --include='*.nim' '{\.feature:.*"lenientnils"' src tests plugins examples; then
             echo "ERROR: lenientnils pragma found!" >&2
             exit 1
           fi
+          echo "Verified: zero lenientnils pragmas across $NIM_COUNT .nim files."
 
       - name: Build & verify macOS C-ABI RL dylib (libtank3d_env.dylib)
         run: |
@@ -435,10 +440,13 @@ jobs:
 
       - name: Verify zero lenientnils pragmas across repository
         run: |
-          if grep -rn '{\.feature:.*"lenientnils"' *.nim; then
+          NIM_COUNT="$(find src tests plugins examples -name '*.nim' | wc -l)"
+          test "$NIM_COUNT" -gt 0
+          if grep -rn --include='*.nim' '{\.feature:.*"lenientnils"' src tests plugins examples; then
             echo "ERROR: lenientnils pragma found!" >&2
             exit 1
           fi
+          echo "Verified: zero lenientnils pragmas across $NIM_COUNT .nim files."
 
       - name: Compile SPIR-V + DXIL shaders, all 4 client tiers, ENet rollback & WAN via shared Makefile
         run: |

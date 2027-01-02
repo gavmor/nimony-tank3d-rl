@@ -9,7 +9,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio]
-import cgltf, tank_client
+import engine/platform/cgltf, game/client/tank_client
 
 proc cSystem(cmd: cstring): cint {.importc: "system", header: "<stdlib.h>".}
 proc cRemove(path: cstring): cint {.importc: "remove", header: "<stdio.h>".}

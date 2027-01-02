@@ -15,7 +15,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math, files, paths]
-import tank3d_core, client_sim, ppo_policy, openblas, train_selfplay
+import game/sim/tank3d_core, game/sim/client_sim, training/ppo_policy, training/openblas, training/train_selfplay
 
 type
   SuiteState = object

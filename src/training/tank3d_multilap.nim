@@ -4,7 +4,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math, monotimes, parfor]
-import tank3d_core
+import game/sim/tank3d_core
 
 const
   HidDim* = 18

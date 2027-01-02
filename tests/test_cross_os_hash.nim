@@ -7,7 +7,7 @@
 {.passC: "-ffp-contract=off".}
 
 import std / [syncio, math]
-import tank3d_core, client_sim
+import game/sim/tank3d_core, game/sim/client_sim
 
 const
   FnvOffset = 14695981039346656037'u64

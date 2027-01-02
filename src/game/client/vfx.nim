@@ -4,7 +4,7 @@
 # Fixed-capacity stack/flat array (`array[256, Particle]`), zero heap allocations,
 # rollback-deduplicated via `SimFrame` watermark.
 
-import tank3d_core, client_sim
+import game/sim/tank3d_core, game/sim/client_sim
 
 const
   MaxParticles* = 256

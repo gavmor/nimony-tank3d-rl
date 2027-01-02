@@ -194,14 +194,14 @@ OUT_WIN_ALL="$(env -u DEPS_INC -u DEPS_LIB \
   HOME="$HOME_EMPTY" SDL3_PREFIX=/ucrt64 DEPS_DIR=/c/deps PATH="$BIN_NOPKG:$PATH" \
   make -n UNAME_S=MINGW64_NT-10.0 UNAME_M=x86_64 \
   rollback wan-test client client-hud client-audio client-full test-cross-os-hash lib release-pkg)"
-assert_contains "$OUT_WIN_ALL" "-o:build/enet_rollback.exe enet_rollback.nim" "3a rollback .exe output"
+assert_contains "$OUT_WIN_ALL" "-o:build/enet_rollback.exe tests/enet_rollback.nim" "3a rollback .exe output"
 assert_contains "$OUT_WIN_ALL" "./build/enet_rollback.exe" "3a rollback .exe run"
-assert_contains "$OUT_WIN_ALL" "-o:build/wan_test.exe wan_test.nim" "3a wan-test .exe output"
+assert_contains "$OUT_WIN_ALL" "-o:build/wan_test.exe tests/wan_test.nim" "3a wan-test .exe output"
 assert_contains "$OUT_WIN_ALL" "./build/wan_test.exe" "3a wan-test .exe run"
-assert_contains "$OUT_WIN_ALL" "-o:build/tank_client.exe tank_client.nim" "3a client .exe"
-assert_contains "$OUT_WIN_ALL" "-d:hud -o:build/tank_client_hud.exe tank_client.nim" "3a client-hud .exe"
-assert_contains "$OUT_WIN_ALL" "-d:audio -o:build/tank_client_audio.exe tank_client.nim" "3a client-audio .exe"
-assert_contains "$OUT_WIN_ALL" "-d:hud -d:audio -o:build/tank_client_full.exe tank_client.nim" "3a client-full .exe"
+assert_contains "$OUT_WIN_ALL" "-o:build/tank_client.exe src/game/client/tank_client.nim" "3a client .exe"
+assert_contains "$OUT_WIN_ALL" "-d:hud -o:build/tank_client_hud.exe src/game/client/tank_client.nim" "3a client-hud .exe"
+assert_contains "$OUT_WIN_ALL" "-d:audio -o:build/tank_client_audio.exe src/game/client/tank_client.nim" "3a client-audio .exe"
+assert_contains "$OUT_WIN_ALL" "-d:hud -d:audio -o:build/tank_client_full.exe src/game/client/tank_client.nim" "3a client-full .exe"
 assert_contains "$OUT_WIN_ALL" "-o:build/test_cross_os_hash.exe tests/test_cross_os_hash.nim" "3a test-cross-os-hash .exe"
 assert_contains "$OUT_WIN_ALL" "./build/test_cross_os_hash.exe" "3a test-cross-os-hash .exe run"
 assert_contains "$OUT_WIN_ALL" "build/libtank3d_env.dll" "3a Windows lib .dll"
@@ -215,8 +215,8 @@ OUT_MAC_ALL="$(env -u SDL3_PREFIX -u DEPS_DIR -u DEPS_INC -u DEPS_LIB \
   HOME="$HOME_WITH_SDL3" PATH="$BIN_NOPKG:$PATH" \
   make -n UNAME_S=Darwin UNAME_M=arm64 BREW_PREFIX=/opt/homebrew \
   client rollback lib test-vec-env release-pkg)"
-assert_contains "$OUT_MAC_ALL" "-o:build/tank_client tank_client.nim" "3b macOS extensionless client"
-assert_contains "$OUT_MAC_ALL" "-o:build/enet_rollback enet_rollback.nim" "3b macOS extensionless rollback"
+assert_contains "$OUT_MAC_ALL" "-o:build/tank_client src/game/client/tank_client.nim" "3b macOS extensionless client"
+assert_contains "$OUT_MAC_ALL" "-o:build/enet_rollback tests/enet_rollback.nim" "3b macOS extensionless rollback"
 assert_contains "$OUT_MAC_ALL" "build/libtank3d_env.dylib" "3b macOS lib .dylib"
 assert_contains "$OUT_MAC_ALL" "libtank3d_vec_env.dylib" "3b macOS nimcache dylib lookup"
 assert_contains "$OUT_MAC_ALL" "-Wl,-rpath,@loader_path" "3b macOS @loader_path rpath"
@@ -229,9 +229,9 @@ OUT_LIN_ALL="$(env -u SDL3_PREFIX -u DEPS_DIR -u DEPS_INC -u DEPS_LIB \
   HOME="$HOME_WITH_SDL3" PATH="$BIN_NOPKG:$PATH" \
   make -n UNAME_S=Linux UNAME_M=x86_64 \
   client client-full rollback lib test-vec-env release-pkg)"
-assert_contains "$OUT_LIN_ALL" "-o:build/tank_client tank_client.nim" "3c Linux extensionless client"
-assert_contains "$OUT_LIN_ALL" "-o:build/tank_client_full tank_client.nim" "3c Linux extensionless client-full"
-assert_contains "$OUT_LIN_ALL" "-o:build/enet_rollback enet_rollback.nim" "3c Linux extensionless rollback"
+assert_contains "$OUT_LIN_ALL" "-o:build/tank_client src/game/client/tank_client.nim" "3c Linux extensionless client"
+assert_contains "$OUT_LIN_ALL" "-o:build/tank_client_full src/game/client/tank_client.nim" "3c Linux extensionless client-full"
+assert_contains "$OUT_LIN_ALL" "-o:build/enet_rollback tests/enet_rollback.nim" "3c Linux extensionless rollback"
 assert_contains "$OUT_LIN_ALL" "build/libtank3d_env.so" "3c Linux lib .so"
 assert_contains "$OUT_LIN_ALL" "-Wl,-rpath,'\$ORIGIN'" "3c Linux \$ORIGIN rpath"
 assert_contains "$OUT_LIN_ALL" "./scripts/package_release.sh" "3c Linux release-pkg script"
@@ -243,7 +243,7 @@ pass "#108: Linux x86_64 preserves extensionless binaries, .so, \$ORIGIN rpath, 
 # 4. (#108) tank3d_env.py platform library selection
 # ---------------------------------------------------------------------------
 
-python3 - << 'PY'
+PYTHONPATH="src/training/vec_env" python3 - << 'PY'
 import tank3d_env
 
 assert tank3d_env._default_lib_name("linux") == "libtank3d_env.so"

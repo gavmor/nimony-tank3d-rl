@@ -18,8 +18,8 @@ else:
   {.passL: "-lminiaudio_tank -lpthread -lm -ldl".}
 
 import std / math
-import tank3d_core
-import client_sim
+import game/sim/tank3d_core
+import game/sim/client_sim
 
 func ctfeSqrt(x: float32): float32 =
   if x <= 0.0'f32: return 0.0'f32

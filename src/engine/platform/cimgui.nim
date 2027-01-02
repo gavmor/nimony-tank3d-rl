@@ -11,7 +11,7 @@ when defined(macosx):
 else:
   {.passL: "-limgui_sdl3 -lSDL3 -lstdc++ -lm".}
 
-import sdl3_gpu
+import engine/platform/sdl3_gpu
 
 proc igInitSdl3Gpu*(win: nil ptr SDL_Window; dev: ptr SDL_GPUDevice; colorFmt, depthFmt, w, h: cint; headless: bool): bool {.importc, cdecl.}
 proc igShutdownSdl3Gpu*(headless: bool) {.importc, cdecl.}

@@ -2,7 +2,7 @@
 # Strict non-nil pointers (zero `lenientnils`), `=copy {.error.}` + `=destroy`.
 
 import std / math
-import tank3d_core, client_sim, sdl3_gpu
+import game/sim/tank3d_core, game/sim/client_sim, engine/platform/sdl3_gpu
 
 const
   AxisDeadzone = 0.14'f32
