@@ -13,6 +13,9 @@
 #   ./tank_client --join <ip> [port]        -> Join live 2-peer ENet UDP rollback match
 #   ./tank_client --weights:<path>          -> Load custom Hid=48 or Hid=256 PPO weights
 #   ./tank_client --cam:chase|gunner|overview
+#   ./tank_client --model:<path>            -> Load articulated glTF 2.0 tank (default assets/tank.glb)
+#   ./tank_client --no-gltf                 -> Disable glTF loading and use procedural tank geometry
+#   ./tank_client --require-gltf            -> Exit non-zero if any required glTF node (Hull/Turret/Barrel) fails
 #   ./tank_client --headless-shot:<out.ppm> -> Render offscreen Vulkan frame (no X11/Wayland needed)
 #   ./tank_client --steps:<N>               -> Advance N sim ticks before --headless-shot (default 240)
 #   ./tank_client --max-frames:<N>          -> Exit cleanly after N frames and print bit-exact WorldState hash
@@ -69,6 +72,18 @@ type
   CamMode* = enum
     camChase, camGunner, camOverview
 
+  GltfNodeOutcome* = object
+    loaded*: bool
+    status*: GltfLoadStatus
+    verts*: uint32
+
+  TankModelReport* = object
+    modelPath*: string
+    disabled*: bool
+    hull*: GltfNodeOutcome
+    turret*: GltfNodeOutcome
+    barrel*: GltfNodeOutcome
+
   # Every active GPU handle is strictly non-nil; optional window/readback handles use `nil ptr`.
   GpuMesh = object
     vbo: ptr SDL_GPUBuffer
@@ -99,6 +114,7 @@ type
     humanHull, humanTurret: GpuMesh
     aiHull, aiTurret: GpuMesh
     barrelMesh: GpuMesh
+    modelRep: TankModelReport
     activeGateMesh, idleGateMesh: GpuMesh
     reticleMesh, shellMesh, particleMesh: GpuMesh
 
@@ -356,26 +372,126 @@ proc makeBarrelMesh(dev: ptr SDL_GPUDevice; ok: var bool): GpuMesh =
   let buf = createGpuMesh(dev, v, ok)
   result = GpuMesh(vbo: buf, vertCount: uint32(v.len div 9))
 
-proc loadOrMakeHull(dev: ptr SDL_GPUDevice; glbPath: string;
-                    hr, hg, hb, sr, sg, sb: float32; ok: var bool; usedGltf: var bool): GpuMesh =
+func allGltfNodesLoaded*(rep: TankModelReport): bool =
+  (not rep.disabled) and rep.hull.loaded and rep.turret.loaded and rep.barrel.loaded
+
+func anyGltfNodeLoaded*(rep: TankModelReport): bool =
+  (not rep.disabled) and (rep.hull.loaded or rep.turret.loaded or rep.barrel.loaded)
+
+func mergeNodeOutcome*(a, b: GltfNodeOutcome): GltfNodeOutcome =
+  if a.loaded and b.loaded: a
+  elif not a.loaded: a
+  else: b
+
+proc formatNodeOutcome*(name: string; o: GltfNodeOutcome; disabled: bool): string =
+  if o.loaded:
+    result = name & "=gltf(" & $o.verts & "v)"
+  elif disabled:
+    result = name & "=procedural(" & $o.verts & "v, disabled)"
+  else:
+    result = name & "=procedural(" & $o.verts & "v, " & $gltfStatusName(o.status) & ")"
+
+proc formatTankModelReport*(rep: TankModelReport): string =
+  let nodes = formatNodeOutcome("Hull", rep.hull, rep.disabled) & ", " &
+              formatNodeOutcome("Turret", rep.turret, rep.disabled) & ", " &
+              formatNodeOutcome("Barrel", rep.barrel, rep.disabled)
+  if rep.disabled:
+    result = "INFO: glTF tank loading disabled (--no-gltf) — using procedural geometry (" & nodes & ")"
+  elif allGltfNodesLoaded(rep):
+    result = "Loaded glTF 2.0 articulated tank: " & rep.modelPath & " (" & nodes & ")"
+  elif anyGltfNodeLoaded(rep):
+    result = "WARN: partial glTF 2.0 tank load for " & rep.modelPath &
+             " — procedural fallback active (" & nodes & ")"
+  else:
+    result = "WARN: failed to load glTF 2.0 tank " & rep.modelPath &
+             " — using procedural fallback (" & nodes & ")"
+
+proc probeTankGltfNode(glbPath, nodeName: string; procVerts: uint32): GltfNodeOutcome =
+  if glbPath.len == 0:
+    return GltfNodeOutcome(loaded: false, status: gltfOk, verts: procVerts)
   var v: seq[float32] = @[]
-  if glbPath.len > 0 and loadGltfNodeVerts(glbPath, "Hull", hr, hg, hb, v):
-    usedGltf = true
-    return GpuMesh(vbo: createGpuMesh(dev, v, ok), vertCount: uint32(v.len div 9))
-  makeHullMesh(dev, hr, hg, hb, sr, sg, sb, ok)
+  let st = loadGltfNodeVertsStatus(glbPath, nodeName, 1.0'f32, 1.0'f32, 1.0'f32, v)
+  if st == gltfOk:
+    return GltfNodeOutcome(loaded: true, status: gltfOk, verts: uint32(v.len div 9))
+  GltfNodeOutcome(loaded: false, status: st, verts: procVerts)
+
+proc probeTankGltfReport*(glbPath: string): TankModelReport =
+  result = TankModelReport(
+    modelPath: glbPath,
+    disabled: glbPath.len == 0,
+    hull: probeTankGltfNode(glbPath, "Hull", 252'u32),
+    turret: probeTankGltfNode(glbPath, "Turret", 72'u32),
+    barrel: probeTankGltfNode(glbPath, "Barrel", 72'u32)
+  )
+
+proc loadOrMakeHull(dev: ptr SDL_GPUDevice; glbPath: string;
+                    hr, hg, hb, sr, sg, sb: float32; ok: var bool;
+                    outcome: var GltfNodeOutcome): GpuMesh =
+  var v: seq[float32] = @[]
+  var st = gltfOk
+  if glbPath.len > 0:
+    st = loadGltfNodeVertsStatus(glbPath, "Hull", hr, hg, hb, v)
+    if st == gltfOk:
+      let cnt = uint32(v.len div 9)
+      outcome = GltfNodeOutcome(loaded: true, status: gltfOk, verts: cnt)
+      return GpuMesh(vbo: createGpuMesh(dev, v, ok), vertCount: cnt)
+  result = makeHullMesh(dev, hr, hg, hb, sr, sg, sb, ok)
+  outcome = GltfNodeOutcome(loaded: false, status: st, verts: result.vertCount)
 
 proc loadOrMakeTurret(dev: ptr SDL_GPUDevice; glbPath: string;
-                      tr, tg, tb, ar, ag, ab: float32; ok: var bool): GpuMesh =
+                      tr, tg, tb, ar, ag, ab: float32; ok: var bool;
+                      outcome: var GltfNodeOutcome): GpuMesh =
   var v: seq[float32] = @[]
-  if glbPath.len > 0 and loadGltfNodeVerts(glbPath, "Turret", tr, tg, tb, v):
-    return GpuMesh(vbo: createGpuMesh(dev, v, ok), vertCount: uint32(v.len div 9))
-  makeTurretMesh(dev, tr, tg, tb, ar, ag, ab, ok)
+  var st = gltfOk
+  if glbPath.len > 0:
+    st = loadGltfNodeVertsStatus(glbPath, "Turret", tr, tg, tb, v)
+    if st == gltfOk:
+      let cnt = uint32(v.len div 9)
+      outcome = GltfNodeOutcome(loaded: true, status: gltfOk, verts: cnt)
+      return GpuMesh(vbo: createGpuMesh(dev, v, ok), vertCount: cnt)
+  result = makeTurretMesh(dev, tr, tg, tb, ar, ag, ab, ok)
+  outcome = GltfNodeOutcome(loaded: false, status: st, verts: result.vertCount)
 
-proc loadOrMakeBarrel(dev: ptr SDL_GPUDevice; glbPath: string; ok: var bool): GpuMesh =
+proc loadOrMakeBarrel(dev: ptr SDL_GPUDevice; glbPath: string; ok: var bool;
+                      outcome: var GltfNodeOutcome): GpuMesh =
   var v: seq[float32] = @[]
-  if glbPath.len > 0 and loadGltfNodeVerts(glbPath, "Barrel", 1.0'f32, 1.0'f32, 1.0'f32, v):
-    return GpuMesh(vbo: createGpuMesh(dev, v, ok), vertCount: uint32(v.len div 9))
-  makeBarrelMesh(dev, ok)
+  var st = gltfOk
+  if glbPath.len > 0:
+    st = loadGltfNodeVertsStatus(glbPath, "Barrel", 1.0'f32, 1.0'f32, 1.0'f32, v)
+    if st == gltfOk:
+      let cnt = uint32(v.len div 9)
+      outcome = GltfNodeOutcome(loaded: true, status: gltfOk, verts: cnt)
+      return GpuMesh(vbo: createGpuMesh(dev, v, ok), vertCount: cnt)
+  result = makeBarrelMesh(dev, ok)
+  outcome = GltfNodeOutcome(loaded: false, status: st, verts: result.vertCount)
+
+type
+  TankGpuMeshes = object
+    humanHull, humanTurret: GpuMesh
+    aiHull, aiTurret: GpuMesh
+    barrelMesh: GpuMesh
+    report: TankModelReport
+
+proc loadTankMeshes(dev: ptr SDL_GPUDevice; modelPath: string; ok: var bool): TankGpuMeshes =
+  var hOut, ahOut, tOut, atOut, bOut = default(GltfNodeOutcome)
+  let humanHull = loadOrMakeHull(dev, modelPath, 0.36, 0.55, 0.23, 0.85, 0.95, 0.25, ok, hOut)
+  let humanTurret = loadOrMakeTurret(dev, modelPath, 0.46, 0.67, 0.29, 0.95, 0.78, 0.18, ok, tOut)
+  let aiHull = loadOrMakeHull(dev, modelPath, 0.16, 0.44, 0.68, 0.35, 0.85, 0.98, ok, ahOut)
+  let aiTurret = loadOrMakeTurret(dev, modelPath, 0.22, 0.56, 0.82, 0.55, 0.92, 1.0, ok, atOut)
+  let barrel = loadOrMakeBarrel(dev, modelPath, ok, bOut)
+  let rep = TankModelReport(
+    modelPath: modelPath,
+    disabled: modelPath.len == 0,
+    hull: mergeNodeOutcome(hOut, ahOut),
+    turret: mergeNodeOutcome(tOut, atOut),
+    barrel: bOut
+  )
+  echo formatTankModelReport(rep)
+  result = TankGpuMeshes(
+    humanHull: humanHull, humanTurret: humanTurret,
+    aiHull: aiHull, aiTurret: aiTurret,
+    barrelMesh: barrel, report: rep
+  )
 
 proc makeGateMesh(dev: ptr SDL_GPUDevice; r, g, b: float32; active: bool; ok: var bool): GpuMesh =
   var v: seq[float32] = @[]
@@ -750,7 +866,7 @@ proc initGpuSession(shaderDir, modelPath: string; headless: bool): GpuSession =
     return GpuDisabled()
 
   var meshOk = true
-  var usedGltf = false
+  let tm = loadTankMeshes(dev, modelPath, meshOk)
   var rr = GpuRenderer(
     dev: dev, win: di.win, headless: headless, w: w, h: h, colorFmt: di.colorFmt,
     offColorTex: di.offColorTex, depthTex: nil, depthW: 0'u32, depthH: 0'u32,
@@ -759,20 +875,15 @@ proc initGpuSession(shaderDir, modelPath: string; headless: bool): GpuSession =
     readbackBuf: di.readbackBuf, terrainPipe: terrainPipe, meshPipe: meshPipe,
     shadowTerrainPipe: shTerrainPipe, shadowMeshPipe: shMeshPipe,
     terrainVbo: terrainVbo, terrainIbo: terrainIbo, terrainIdxCount: tbuf.idxCount,
-    humanHull: loadOrMakeHull(dev, modelPath, 0.36, 0.55, 0.23, 0.85, 0.95, 0.25, meshOk, usedGltf),
-    humanTurret: loadOrMakeTurret(dev, modelPath, 0.46, 0.67, 0.29, 0.95, 0.78, 0.18, meshOk),
-    aiHull: loadOrMakeHull(dev, modelPath, 0.16, 0.44, 0.68, 0.35, 0.85, 0.98, meshOk, usedGltf),
-    aiTurret: loadOrMakeTurret(dev, modelPath, 0.22, 0.56, 0.82, 0.55, 0.92, 1.0, meshOk),
-    barrelMesh: loadOrMakeBarrel(dev, modelPath, meshOk),
+    humanHull: tm.humanHull, humanTurret: tm.humanTurret,
+    aiHull: tm.aiHull, aiTurret: tm.aiTurret,
+    barrelMesh: tm.barrelMesh, modelRep: tm.report,
     activeGateMesh: makeGateMesh(dev, 0.14, 0.92, 0.46, true, meshOk),
     idleGateMesh: makeGateMesh(dev, 0.85, 0.68, 0.22, false, meshOk),
     reticleMesh: makeReticleMesh(dev, meshOk),
     shellMesh: makeShellMesh(dev, meshOk),
     particleMesh: makeParticleMesh(dev, meshOk)
   )
-  if usedGltf:
-    echo "Loaded glTF 2.0 articulated tank: ", modelPath, " (hull=", rr.humanHull.vertCount,
-         "v, turret=", rr.humanTurret.vertCount, "v, barrel=", rr.barrelMesh.vertCount, "v)"
   ensureDepthTex(rr, w, h)
   result = GpuActive(r: rr)
 
@@ -1177,6 +1288,7 @@ type
     weightsPath*: string
     shaderDir*: string
     modelPath*: string
+    requireGltf*: bool
     shotPath*: string
     shotOnPhase*: string
     recordPath*: string
@@ -1237,6 +1349,7 @@ proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
   of "--spectate": cfg.mode = cmSpectate; cfg.explicitMode = true
   of "--headless": cfg.headless = true; cfg.explicitMode = true
   of "--no-gltf": cfg.modelPath = ""
+  of "--require-gltf": cfg.requireGltf = true
   of "--cam:overview": cfg.initCam = camOverview
   of "--cam:gunner": cfg.initCam = camGunner
   of "--cam:chase": cfg.initCam = camChase
@@ -1275,7 +1388,7 @@ proc parseCliArgs(): ClientConfig =
     mode: cmVsAi, explicitMode: false, hostIp: "127.0.0.1", port: 17400'u16,
     roomCode: DefaultRoomCode, weightsPath: "assets/ppo_weights_h48.bin",
     shaderDir: "build/shaders", modelPath: "assets/tank.glb",
-    shotPath: "", shotOnPhase: "", recordPath: "",
+    requireGltf: false, shotPath: "", shotOnPhase: "", recordPath: "",
     recordRepPath: "", playRepPath: "", inputDelay: 0,
     cdTicksOverride: 0, shotSteps: 240, maxFrames: 0, initCam: camChase
   )
@@ -2197,6 +2310,36 @@ proc dispatchClientMode(cfg: var ClientConfig; app: var ClientApp;
     printDoneSummary(app, session, audioPtr)
     shutdownSession(session)
 
+proc verifyRequiredGltf(cfg: ClientConfig; gpuSess: GpuSession): bool =
+  if not cfg.requireGltf: return true
+  var rep = default(TankModelReport)
+  case gpuSess
+  of GpuActive(r):
+    rep = r.modelRep
+  of GpuDisabled():
+    rep = probeTankGltfReport(cfg.modelPath)
+    echo formatTankModelReport(rep)
+  if allGltfNodesLoaded(rep): return true
+  echo "ERROR: --require-gltf failed: required glTF nodes (Hull, Turret, Barrel) did not all load"
+  result = false
+
+proc initClientGpu(cfg: ClientConfig; session: var NetSession;
+                   gpuSess: var GpuSession): bool =
+  let wantGpu = (not cfg.headless) or (cfg.shotPath.len > 0) or (cfg.recordPath.len > 0)
+  gpuSess = if wantGpu: initGpuSession(cfg.shaderDir, cfg.modelPath, cfg.headless) else: GpuDisabled()
+  if wantGpu:
+    case gpuSess
+    of GpuDisabled():
+      echo "ERROR: GPU initialization failed for requested render/capture mode"
+      shutdownSession(session)
+      return false
+    of GpuActive(r): discard r
+  if not verifyRequiredGltf(cfg, gpuSess):
+    shutdownSession(session)
+    shutdownGpuSession(gpuSess)
+    return false
+  result = true
+
 proc main() =
   var cfg = parseCliArgs()
   let pol = loadPpoPolicy(cfg.weightsPath)
@@ -2207,15 +2350,8 @@ proc main() =
   var session = initNetSession(cfg)
   if not startNetLobby(cfg, addr sched, addr session): return
 
-  let wantGpu = (not cfg.headless) or (cfg.shotPath.len > 0) or (cfg.recordPath.len > 0)
-  var gpuSess: GpuSession = if wantGpu: initGpuSession(cfg.shaderDir, cfg.modelPath, cfg.headless) else: GpuDisabled()
-  if wantGpu:
-    case gpuSess
-    of GpuDisabled():
-      echo "ERROR: GPU initialization failed for requested render/capture mode"
-      shutdownSession(session)
-      quit(1)
-    of GpuActive(r): discard r
+  var gpuSess = GpuDisabled()
+  if not initClientGpu(cfg, session, gpuSess): quit(1)
 
   var vidFile: File = default(File)
   let vidOpen = openRecordFile(cfg, vidFile)
