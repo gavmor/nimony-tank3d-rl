@@ -51,7 +51,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            build-essential cmake ninja-build pkg-config patchelf \
+            build-essential cmake ninja-build pkg-config patchelf ffmpeg \
             libopenblas-dev libenet-dev libvulkan-dev glslang-tools \
             mesa-vulkan-drivers vulkan-tools \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
@@ -139,6 +139,10 @@ jobs:
           grep -q "Connection to host timed out" <<< "$OUT"
           grep -q "frame=0" <<< "$OUT"
 
+      - name: Render DR-PPO duel showcase video & heavy visual smoketest (15s 720p H.264)
+        run: |
+          ./scripts/render_duel_video.sh build/dist/duel-ppo-race.mp4
+
       - name: Package & smoke-test portable Linux x86_64 release tarball
         run: |
           ./scripts/package_release.sh "${{ steps.meta.outputs.tag }}"
@@ -152,6 +156,7 @@ jobs:
             build/dist/${{ steps.meta.outputs.archive }}
             build/dist/${{ steps.meta.outputs.shafile }}
             build/dist/play.html
+            build/dist/duel-ppo-race.mp4
           retention-days: 7
 
   build-macos:
@@ -379,7 +384,7 @@ jobs:
           WIN_ARCHIVE: ${{ needs.build-windows.outputs.archive }}
         run: |
           ls -la dist
-          (cd dist && sha256sum "$LINUX_ARCHIVE" "$MACOS_ARCHIVE" "$WIN_ARCHIVE" play.html > SHA256SUMS.txt)
+          (cd dist && sha256sum "$LINUX_ARCHIVE" "$MACOS_ARCHIVE" "$WIN_ARCHIVE" play.html duel-ppo-race.mp4 > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
           cat << EOF > release_notes.md
@@ -390,6 +395,7 @@ jobs:
           - **\`${MACOS_ARCHIVE}\`** — Portable macOS \`arm64\` Apple Silicon (Metal MSL + SPIR-V, \`@executable_path/lib\` bundling \`libSDL3.dylib\` + \`libenet.dylib\`)
           - **\`${WIN_ARCHIVE}\`** — Portable Windows \`x86_64\` (Direct3D 12 DXIL + Vulkan SPIR-V, bundling \`SDL3.dll\` + \`libenet\` + MinGW runtime DLLs)
           - **\`play.html\`** — Zero-dependency standalone 3D WebGL human-vs-PPO browser racer
+          - **\`duel-ppo-race.mp4\`** — 15-second 1280×720 H.264 showcase & heavy visual smoketest of two DR-PPO (\`Hid=256\` duel) tanks racing, rutting soil, and firing HE crater shells via offscreen Vulkan \`SDL_gpu\`
           - **\`SHA256SUMS.txt\`** — Combined SHA-256 checksums for all release assets
 
           Each OS archive bundles all 4 native client tiers (\`tank_client\`, \`tank_client_hud\`, \`tank_client_audio\`, \`tank_client_full\`), \`enet_rollback\`, glTF 2.0 articulated tank (\`assets/tank.glb\`), solo \`Hid=48\` + competitive self-play \`Hid=256\` PPO weights (\`assets/ppo_weights_*.bin\`), and native shaders.
@@ -398,7 +404,7 @@ jobs:
           - Nimony \`6.0.0\` strict non-nil build (zero \`lenientnils\`) + live NIF compiler plugin (\`plugins/check_sim_purity.nim\`) on **Linux**, **macOS arm64**, and **Windows x86_64**
           - All **7** negative compile-time invariant proofs + **5/5 FLMM** maintainability gate on all 3 OS targets
           - Self-play \`Hid=256\` PPO acceptance (\`74/100\` paired P0+P1 win rate vs solo \`Hid=48\`, \`5.96e-8\` scalar/BLAS parity)
-          - Bit-exact 2-peer ENet rollback, room-token auth, WAN jitter/loss + desync detector, \`.rep\` deterministic replay, and offscreen Vulkan \`SDL_gpu\` + Dear ImGui + 1024×1024 PCF shadow render
+          - Bit-exact 2-peer ENet rollback, room-token auth, WAN jitter/loss + desync detector, \`.rep\` deterministic replay, and 450-frame offscreen Vulkan \`SDL_gpu\` + Dear ImGui + 1024×1024 PCF shadow DR-PPO duel video render
           EOF
 
           gh release create "$TAG" \
@@ -407,6 +413,7 @@ jobs:
             "dist/${WIN_ARCHIVE}" \
             "dist/SHA256SUMS.txt" \
             "dist/play.html" \
+            "dist/duel-ppo-race.mp4" \
             -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Build #${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \

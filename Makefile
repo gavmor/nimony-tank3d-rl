@@ -14,7 +14,7 @@ SDL3_PREFIX ?= $(shell if pkg-config --exists sdl3 2>/dev/null; then pkg-config 
 DEPS_LIB ?= $(shell if [ -d "$$HOME/deps/lib" ]; then echo "$$HOME/deps/lib"; fi)
 BREW_PREFIX ?= $(shell if [ -d "/opt/homebrew" ]; then echo "/opt/homebrew"; fi)
 
-.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test test-vec-env test-sdl3-abi test-cgltf test-wave1-client test-wave1 check-flmm deps test-invariants release-pkg play clean
+.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test test-vec-env test-sdl3-abi test-cgltf test-wave1-client test-wave1 check-flmm deps test-invariants release-pkg release-video play clean
 
 all: lib
 
@@ -195,6 +195,9 @@ test-invariants:
 
 release-pkg: lib rollback client client-hud client-audio client-full
 	SDL3_PREFIX="$(SDL3_PREFIX)" ./scripts/package_release.sh "$(VERSION)"
+
+release-video: client-full
+	./scripts/render_duel_video.sh build/dist/duel-ppo-race.mp4
 
 play:
 	@echo "Open http://localhost:8080/play.html (or open play.html directly in any browser)"
