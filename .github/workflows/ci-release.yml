@@ -206,7 +206,7 @@ jobs:
 
   build-macos:
     name: Build, Verify & Package (macOS arm64 Metal)
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       SDL3_PREFIX: /Users/runner/sdl3
       DEPS_DIR: /Users/runner/deps
