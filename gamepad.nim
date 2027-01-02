@@ -15,8 +15,7 @@ type
     prevBack: bool
     prevNorth: bool
     prevFire: bool
-    lastHapticFrame: SimFrame
-    hasHapticFrame: bool
+    watermarks: EventWatermarks
 
   GamepadSample* = object
     active*: bool
@@ -57,9 +56,8 @@ proc syncGamepadEdges*(g: var GamepadHandle) =
   readButtonEdges(pad, g.prevFire, g.prevNorth, g.prevBack)
 
 proc resetGamepadHaptics*(g: var GamepadHandle) =
-  ## Reset per-match SimFrame haptic watermark without closing or recreating the handle.
-  g.lastHapticFrame = SimFrame(0'i32)
-  g.hasHapticFrame = false
+  ## Reset per-match SimFrame haptic watermarks without closing or recreating the handle.
+  resetEventWatermarks(g.watermarks)
 
 func gamepadConnected*(g: GamepadHandle): bool {.inline.} =
   g.raw != nil
@@ -159,18 +157,11 @@ proc triggerGamepadEvent(pad: ptr SDL_Gamepad; ev: AudioEvent; localSlot: int; l
 
 proc drainGamepadHaptics*(g: var GamepadHandle; q: AudioQueue;
                           localSlot: int; localPos: Vec3) =
-  ## Rollback-safe haptic dispatcher using the same SimFrame watermark as audio_engine.nim.
+  ## Rollback-safe haptic dispatcher using per-(kind, sourceId) SimFrame watermarks.
   let pad = g.raw
   if pad == nil: return
-  var newest = g.lastHapticFrame
-  var anyNew = false
-  for i in 0 ..< q.len:
+  var batch = default(EventDedupBatch)
+  for i in 0 ..< int(q.len):
     let ev = q.events[i]
-    if (not g.hasHapticFrame) or (ev.frame > g.lastHapticFrame):
+    if shouldDispatchEvent(g.watermarks, batch, ev):
       triggerGamepadEvent(pad, ev, localSlot, localPos)
-      if (not anyNew) or (ev.frame > newest):
-        newest = ev.frame
-        anyNew = true
-  if anyNew:
-    g.lastHapticFrame = newest
-    g.hasHapticFrame = true

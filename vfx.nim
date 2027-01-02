@@ -27,10 +27,17 @@ type
     rng*: uint32
     lastFrame*: SimFrame
     hasFrame*: bool
+    watermarks*: EventWatermarks
 
 proc initVfxSystem*(): VfxSystem =
   result = default(VfxSystem)
   result.rng = 0x9E3779B9'u32
+
+proc resetVfxWatermarks*(v: var VfxSystem) =
+  ## Reset per-match SimFrame VFX deduplication watermarks.
+  v.lastFrame = SimFrame(0'u32)
+  v.hasFrame = false
+  resetEventWatermarks(v.watermarks)
 
 proc nextRandF(v: var VfxSystem): float32 =
   var x = v.rng
@@ -90,24 +97,20 @@ proc spawnMudSpray(v: var VfxSystem; tk: Tank3D; slip: float32) =
     emitParticle(v, origin, vel, col, 0.45'f32 + v.nextRandF() * 0.25'f32, 0.17'f32, -13.0'f32, 0.0'f32)
 
 proc ingestVfxQueue*(v: var VfxSystem; q: AudioQueue; tanks: array[2, Tank3D]) =
-  ## Spawns visual particles from rollback-deduplicated AudioEvents (SimFrame watermark).
-  var newest = v.lastFrame
-  var anyNew = false
-  for i in 0 ..< q.len:
+  ## Spawns visual particles from rollback-reconciled AudioEvents using per-(kind, sourceId) watermarks.
+  var batch = default(EventDedupBatch)
+  for i in 0 ..< int(q.len):
     let ev = q.events[i]
-    if (not v.hasFrame) or (ev.frame > v.lastFrame):
+    if shouldDispatchEvent(v.watermarks, batch, ev):
       case ev.kind
       of evCannonFire: spawnMuzzleBurst(v, ev.muzzlePos)
       of evHeImpact: spawnImpactBurst(v, ev.hitPos)
       of evTrackSlip:
         if ev.slip > 0.22'f32 and int(ev.sourceId) < 2:
           spawnMudSpray(v, tanks[int(ev.sourceId)], ev.slip)
-      if (not anyNew) or (ev.frame > newest):
-        newest = ev.frame
-        anyNew = true
-  if anyNew:
-    v.lastFrame = newest
-    v.hasFrame = true
+      if (not v.hasFrame) or (ev.frame > v.lastFrame):
+        v.lastFrame = ev.frame
+        v.hasFrame = true
 
 proc stepVfx*(v: var VfxSystem; dt: float32) =
   let d = clampF(dt, 0.001'f32, 0.06'f32)

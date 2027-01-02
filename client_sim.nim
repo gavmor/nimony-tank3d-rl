@@ -139,6 +139,25 @@ type
   AudioQueue* = object
     events*: array[MaxAudioEvents, AudioEvent]
     len*: range[0 .. MaxAudioEvents]
+    dropped*: uint32
+
+  EventWatermarks* = object
+    lastCannonFrame*: array[2, SimFrame]
+    lastImpactFrame*: array[2, SimFrame]
+    lastSlipFrame*: array[2, SimFrame]
+    hasCannon*: array[2, bool]
+    hasImpact*: array[2, bool]
+    hasSlip*: array[2, bool]
+
+  EventDedupBatch* = object
+    hasCurFrame*: bool
+    curFrame*: SimFrame
+    cannonOpen*: array[2, bool]
+    impactOpen*: array[2, bool]
+    cannonPos*: array[2, array[MaxAudioEvents, Vec3]]
+    cannonCount*: array[2, int]
+    impactPos*: array[2, array[MaxAudioEvents, Vec3]]
+    impactCount*: array[2, int]
 
   # --- Definition-Site Checked `SimBackend` Concept (zero vtable) ----------
   SimBackend* = concept
@@ -214,9 +233,99 @@ func interpolate*(a, b: ClientWorld; alpha: float32; visualErr: array[2, Vec3]):
   result.winner = b.winner
 
 proc pushAudio*(q: var AudioQueue; ev: AudioEvent) {.inline.} =
+  ## Append to fixed-capacity queue; explicit drop-newest overflow policy (#78)
+  ## increments `q.dropped` (saturating at high(uint32)) instead of dropping silently.
   if q.len < MaxAudioEvents:
     q.events[q.len] = ev
     q.len += 1
+  elif q.dropped < high(uint32):
+    q.dropped += 1'u32
+
+proc resetAudioQueue*(q: var AudioQueue) {.inline.} =
+  ## Clear pending events and reset cumulative overflow drop counter.
+  q.len = 0
+  q.dropped = 0'u32
+
+proc pruneAudioQueueFrom*(q: var AudioQueue; fromFrame: SimFrame) =
+  ## Reconcile pending undrained presentation events on rollback (#38):
+  ## drop queued entries with `ev.frame >= fromFrame`, preserving order of earlier frames.
+  let oldLen = int(q.len)
+  q.len = 0
+  for i in 0 ..< oldLen:
+    if q.events[i].frame < fromFrame and q.len < MaxAudioEvents:
+      let dst = int(q.len)
+      if dst != i:
+        q.events[dst] = q.events[i]
+      q.len += 1
+
+proc resetEventWatermarks*(wm: var EventWatermarks) =
+  ## Reset per-match per-(kind, sourceId) SimFrame deduplication watermarks.
+  for i in 0 ..< 2:
+    wm.lastCannonFrame[i] = SimFrame(0'u32)
+    wm.lastImpactFrame[i] = SimFrame(0'u32)
+    wm.lastSlipFrame[i] = SimFrame(0'u32)
+    wm.hasCannon[i] = false
+    wm.hasImpact[i] = false
+    wm.hasSlip[i] = false
+
+func posSeenInBatch(buf: array[MaxAudioEvents, Vec3]; count: int; p: Vec3): bool =
+  for i in 0 ..< count:
+    if buf[i].x == p.x and buf[i].y == p.y and buf[i].z == p.z:
+      return true
+  result = false
+
+proc advanceDedupBatchFrame*(b: var EventDedupBatch; frame: SimFrame) =
+  if b.hasCurFrame and b.curFrame == frame:
+    return
+  b.hasCurFrame = true
+  b.curFrame = frame
+  for s in 0 ..< 2:
+    b.cannonOpen[s] = false
+    b.impactOpen[s] = false
+    b.cannonCount[s] = 0
+    b.impactCount[s] = 0
+
+proc shouldDispatchPosEvent(hasPrev: var bool; lastFrame: var SimFrame;
+                            isOpen: var bool; seen: var array[MaxAudioEvents, Vec3];
+                            seenCount: var int; frame: SimFrame; pos: Vec3): bool =
+  ## Policy (#38 / #55): per-(kind, sourceId) monotonic SimFrame watermark.
+  ## Within the first contiguous run of a new frame, every distinct spatial position
+  ## dispatches once; once the frame closes or a position repeats, duplicates are suppressed.
+  if not hasPrev or frame > lastFrame:
+    hasPrev = true
+    lastFrame = frame
+    isOpen = true
+    seenCount = 1
+    seen[0] = pos
+    return true
+  if frame == lastFrame and isOpen and not posSeenInBatch(seen, seenCount, pos):
+    if seenCount < MaxAudioEvents:
+      seen[seenCount] = pos
+      seenCount += 1
+    return true
+  result = false
+
+proc shouldDispatchEvent*(wm: var EventWatermarks; batch: var EventDedupBatch;
+                          ev: AudioEvent): bool =
+  ## Shared rollback-safe presentation filter across AudioEngine, VfxSystem, and GamepadHandle.
+  let sid = int(ev.sourceId) and 1
+  advanceDedupBatchFrame(batch, ev.frame)
+  case ev.kind
+  of evCannonFire:
+    result = shouldDispatchPosEvent(wm.hasCannon[sid], wm.lastCannonFrame[sid],
+                                    batch.cannonOpen[sid], batch.cannonPos[sid],
+                                    batch.cannonCount[sid], ev.frame, ev.muzzlePos)
+  of evHeImpact:
+    result = shouldDispatchPosEvent(wm.hasImpact[sid], wm.lastImpactFrame[sid],
+                                    batch.impactOpen[sid], batch.impactPos[sid],
+                                    batch.impactCount[sid], ev.frame, ev.hitPos)
+  of evTrackSlip:
+    if not wm.hasSlip[sid] or ev.frame > wm.lastSlipFrame[sid]:
+      wm.hasSlip[sid] = true
+      wm.lastSlipFrame[sid] = ev.frame
+      result = true
+    else:
+      result = false
 
 proc initClientWorld*(w: var ClientWorld; domainRand: int32; centerlineStart: bool = false) =
   zeroObj(w)
@@ -440,21 +549,28 @@ proc advanceBackend*[B: SimBackend](b: var B; prev: var B; inp0, inp1: NetInput;
   snapshotSim(prev, b)
   stepSim(b, inp0, inp1, q, isResim = false)
 
+func canRollbackTo(w: ClientWorld; ring: ptr UncheckedArray[ClientWorld];
+                   earliestMispred: int32): bool {.inline.} =
+  if earliestMispred < 0'i32 or earliestMispred >= w.frame:
+    return false
+  let depth = int(w.frame - earliestMispred)
+  depth < RingSize and ring[int(earliestMispred) and RingMask].frame == earliestMispred
+
 proc rollbackAndResim*(w: var ClientWorld; ring: ptr UncheckedArray[ClientWorld];
                        localInps, remoteInps: ptr UncheckedArray[NetInput];
                        localSlot: int; earliestMispred: int32;
                        audioQ: var AudioQueue;
                        rollbackCount, maxRollbackDepth: var int): bool =
   ## Pure headless rollback + re-simulation. Checked at compile time by `plugins/check_sim_purity`.
+  ## Reconciles pending undrained AudioQueue events from `earliestMispred` onward before resimulating.
   deterministicSim:
-    if earliestMispred >= w.frame:
+    if not canRollbackTo(w, ring, earliestMispred):
       return false
     let depth = int(w.frame - earliestMispred)
-    if depth >= RingSize:
-      return false
     rollbackCount += 1
     if depth > maxRollbackDepth:
       maxRollbackDepth = depth
+    pruneAudioQueueFrom(audioQ, SimFrame(uint32(earliestMispred)))
     let targetFrame = w.frame
     copyWorld(w, ring[int(earliestMispred) and RingMask])
     while w.frame < targetFrame:

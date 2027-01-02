@@ -90,10 +90,7 @@ type
     cannonPool: VoicePool[CannonVoices]
     impactPool: VoicePool[ImpactVoices]
     engineLoop: SpatialVoice
-    lastCannonFrame: array[2, SimFrame]
-    lastImpactFrame: array[2, SimFrame]
-    hasFiredCannon: array[2, bool]
-    hasHitImpact: array[2, bool]
+    watermarks: EventWatermarks
 
 proc initAudioEngine*(headless: bool): AudioEngine =
   result = default(AudioEngine)
@@ -107,34 +104,26 @@ proc initAudioEngine*(headless: bool): AudioEngine =
 
 proc resetAudioWatermarks*(a: var AudioEngine) =
   ## Reset per-match SimFrame deduplication watermarks without recreating engine or voices.
-  for i in 0 ..< 2:
-    a.lastCannonFrame[i] = SimFrame(0'i32)
-    a.lastImpactFrame[i] = SimFrame(0'i32)
-    a.hasFiredCannon[i] = false
-    a.hasHitImpact[i] = false
+  resetEventWatermarks(a.watermarks)
 
 proc drainAudioQueue*(a: var AudioEngine; q: var AudioQueue; localSlot: int;
                       camPos, camFwd, camUp: Vec3) =
   syncListener(a.engine, camPos, camFwd, camUp)
+  var batch = default(EventDedupBatch)
   for i in 0 ..< int(q.len):
     let ev = q.events[i]
     let sid = int(ev.sourceId) and 1
-    case ev.kind
-    of evCannonFire:
-      if not a.hasFiredCannon[sid] or ev.frame > a.lastCannonFrame[sid]:
-        a.hasFiredCannon[sid] = true
-        a.lastCannonFrame[sid] = ev.frame
+    if shouldDispatchEvent(a.watermarks, batch, ev):
+      case ev.kind
+      of evCannonFire:
         a.cannonPool.playAt(ev.muzzlePos, 1.0'f32)
-    of evHeImpact:
-      if not a.hasHitImpact[sid] or ev.frame > a.lastImpactFrame[sid]:
-        a.hasHitImpact[sid] = true
-        a.lastImpactFrame[sid] = ev.frame
+      of evHeImpact:
         let vol = if ev.energy > 0.2'f32: ev.energy else: 0.2'f32
         a.impactPool.playAt(ev.hitPos, vol)
-    of evTrackSlip:
-      if sid == localSlot:
-        a.engineLoop.setPitch(0.85'f32 + ev.speed * 0.06'f32)
-        a.engineLoop.setVolume(0.06'f32 + ev.slip * 0.22'f32 + ev.speed * 0.01'f32)
+      of evTrackSlip:
+        if sid == localSlot:
+          a.engineLoop.setPitch(0.85'f32 + ev.speed * 0.06'f32)
+          a.engineLoop.setVolume(0.06'f32 + ev.slip * 0.22'f32 + ev.speed * 0.01'f32)
   q.len = 0
 
 proc getAudioStats*(a: AudioEngine; cannons, impacts: var uint32; hasDevice: var bool) =
