@@ -105,6 +105,14 @@ proc initAudioEngine*(headless: bool): AudioEngine =
   result.engineLoop.setVolume(0.08'f32)
   result.engineLoop.start()
 
+proc resetAudioWatermarks*(a: var AudioEngine) =
+  ## Reset per-match SimFrame deduplication watermarks without recreating engine or voices.
+  for i in 0 ..< 2:
+    a.lastCannonFrame[i] = SimFrame(0'i32)
+    a.lastImpactFrame[i] = SimFrame(0'i32)
+    a.hasFiredCannon[i] = false
+    a.hasHitImpact[i] = false
+
 proc drainAudioQueue*(a: var AudioEngine; q: var AudioQueue; localSlot: int;
                       camPos, camFwd, camUp: Vec3) =
   syncListener(a.engine, camPos, camFwd, camUp)

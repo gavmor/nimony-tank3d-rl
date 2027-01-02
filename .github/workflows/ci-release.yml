@@ -115,6 +115,10 @@ jobs:
         run: |
           make test-invariants
 
+      - name: Run Wave 1 C ABI, SDL3 ABI, glTF & client safety tests
+        run: |
+          make test-wave1
+
       - name: Verify offscreen Vulkan SDL_gpu + Dear ImGui render (llvmpipe)
         run: |
           SDL_VIDEODRIVER=offscreen ./build/tank_client_full \

@@ -207,8 +207,10 @@ proc sendRematchSignal*(s: var NetSession) =
 
 proc pollFinishedRematch*(s: var NetSession; sched: ptr TickScheduler;
                           sessionPtr: ptr NetSession; cdTicksPerSec: int32): bool =
-  ## Polls reliable channel 1 during `npFinished`. Returns true when both peers (or
-  ## local offline player) are ready to reset `ClientWorld` and start a rematch.
+  ## Polls reliable channel 1 during `npFinished`. Returns true only when the session
+  ## immediately entered a playable rematch phase (`npOffline` or `npActive`); online
+  ## multi-tick countdowns remain in `npCountdown` and reset on `npCountdown -> npActive`
+  ## so a peer disconnect during countdown never triggers a rematch reset.
   if s.phase != npFinished: return false
   if not s.finOnline:
     if s.finRematchReady[0]:
@@ -237,7 +239,7 @@ proc pollFinishedRematch*(s: var NetSession; sched: ptr TickScheduler;
     let lp = s.finLocalPlayer
     sched[].pending = delay(runCountdown(sched, sessionPtr, h, p, lp, 3'i32, cdTicksPerSec))
     stepScheduler(sched[])
-    return true
+    return s.phase == npActive
   result = false
 
 proc shutdownSession*(s: var NetSession) =

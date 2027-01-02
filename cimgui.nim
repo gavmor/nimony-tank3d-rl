@@ -62,6 +62,8 @@ proc initHudCtx*(win: nil ptr SDL_Window; dev: ptr SDL_GPUDevice;
     result.active = true
     result.headless = headless
 
+func isActive*(x: HudCtx): bool {.inline.} = x.active
+
 # --- Scoped Stack-Safe Templates (impossible to leak Begin/End or Push/Pop) -
 
 template uiWindow*(title: cstring; body: untyped) =

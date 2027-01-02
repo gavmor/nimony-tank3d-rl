@@ -1,5 +1,6 @@
 NIMONY ?= nimony
 PYTHON ?= python3
+CC ?= cc
 UNAME_M := $(shell uname -m)
 # Safe on the C backend because tank3d_core.nim sets {.passC: "-ffp-contract=off".}.
 # Do NOT pass --cpuPreset:x86-64-v3 to `nimony n` (see issue #1) or on arm64 hosts.
@@ -13,7 +14,7 @@ SDL3_PREFIX ?= $(shell if pkg-config --exists sdl3 2>/dev/null; then pkg-config 
 DEPS_LIB ?= $(shell if [ -d "$$HOME/deps/lib" ]; then echo "$$HOME/deps/lib"; fi)
 BREW_PREFIX ?= $(shell if [ -d "/opt/homebrew" ]; then echo "/opt/homebrew"; fi)
 
-.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test check-flmm deps test-invariants release-pkg play clean
+.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test test-vec-env test-sdl3-abi test-cgltf test-wave1-client test-wave1 check-flmm deps test-invariants release-pkg play clean
 
 all: lib
 
@@ -153,6 +154,35 @@ client-wan-test: client
 	  H3=$$(grep -o 'FNV1a64=[0-9]*' build/wan_rep.log); \
 	  test -n "$$H1" && test "$$H1" = "$$H2" && test "$$H1" = "$$H3" && \
 	  echo "WAN INPUT-DELAY + DETERMINISTIC .REP REPLAY VERIFIED: $$H1"
+
+test-vec-env: lib
+	@mkdir -p build
+	$(CC) -std=c11 -Wall -Wextra -Werror -I. tests/test_vec_env_c.c -Lbuild -Wl,-rpath,'$$ORIGIN' -ltank3d_env -lm -o build/test_vec_env_c
+	./build/test_vec_env_c
+	$(PYTHON) tests/test_vec_env_abi.py
+
+test-sdl3-abi:
+	@mkdir -p build
+	$(CC) -O2 -Wall -Wextra -I$(SDL3_PREFIX)/include -c tests/test_sdl3_abi_helper.c -o build/test_sdl3_abi_helper.o
+	$(CLIENT_ENV) $(NIMONY) c --nimcache:build/nc_sdl3_abi -p:. --passL:"$(CURDIR)/build/test_sdl3_abi_helper.o" -o:build/test_sdl3_abi tests/test_sdl3_abi.nim
+	./build/test_sdl3_abi
+
+test-cgltf:
+	@mkdir -p build
+	$(CC) -O2 -Wall -Wextra tests/test_cgltf_malformed.c "$(DEPS_LIB)/libgltf_tank.a" -o build/test_cgltf_malformed
+	./build/test_cgltf_malformed
+	$(CC) -O2 -Wall -Wextra -DTANK_GLTF_TEST_HOOKS -I"$(HOME)/deps/cgltf" tests/test_cgltf_malformed.c third_party/cgltf_shim.c -o build/test_cgltf_malformed_hooks
+	./build/test_cgltf_malformed_hooks
+
+test-wave1-client: client
+	@mkdir -p build
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -d:audio -p:. -o:build/test_wave1_client tests/test_wave1_client.nim
+	./build/test_wave1_client
+	@rm -f build/ci_gpu_fail.ppm
+	! SDL_VIDEODRIVER=offscreen SDL_GPU_DRIVER=nonexistent ./build/tank_client --headless-shot:build/ci_gpu_fail.ppm --steps:5
+	test ! -e build/ci_gpu_fail.ppm
+
+test-wave1: test-vec-env test-sdl3-abi test-cgltf test-wave1-client
 
 check-flmm:
 	$(PYTHON) scripts/check_flmm.py --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0

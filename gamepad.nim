@@ -38,12 +38,39 @@ proc `=destroy`*(g: GamepadHandle) =
   if p != nil:
     SDL_CloseGamepad(p)
 
+proc readButtonEdges(pad: ptr SDL_Gamepad; fireDown, northDown, backDown: var bool) =
+  let rt = float32(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) / 32767.0'f32
+  fireDown = rt > 0.55'f32 or SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)
+  northDown = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_NORTH)
+  backDown = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK)
+
+proc syncGamepadEdges*(g: var GamepadHandle) =
+  ## First-sample / phase-boundary edge policy: seed prevFire, prevNorth, and
+  ## prevBack from the attached pad (or clear to false if disconnected) so controls
+  ## already held on attach or gameplay entry require a fresh press.
+  let pad = g.raw
+  if pad == nil:
+    g.prevFire = false
+    g.prevNorth = false
+    g.prevBack = false
+    return
+  readButtonEdges(pad, g.prevFire, g.prevNorth, g.prevBack)
+
+proc resetGamepadHaptics*(g: var GamepadHandle) =
+  ## Reset per-match SimFrame haptic watermark without closing or recreating the handle.
+  g.lastHapticFrame = SimFrame(0'i32)
+  g.hasHapticFrame = false
+
+func gamepadConnected*(g: GamepadHandle): bool {.inline.} =
+  g.raw != nil
+
 proc closeGamepad*(g: var GamepadHandle) =
   let p = g.raw
   if p != nil:
     SDL_CloseGamepad(p)
     g.raw = nil
     g.instanceId = 0'u32
+  syncGamepadEdges(g)
 
 proc openFirstGamepad*(): GamepadHandle =
   result = default(GamepadHandle)
@@ -55,6 +82,7 @@ proc openFirstGamepad*(): GamepadHandle =
     if pad != nil:
       result.raw = pad
       result.instanceId = ids[0]
+      syncGamepadEdges(result)
   SDL_free(cast[pointer](ids))
 
 proc onGamepadEvent*(g: var GamepadHandle; ev: ptr SDL_Event) =
@@ -64,6 +92,7 @@ proc onGamepadEvent*(g: var GamepadHandle; ev: ptr SDL_Event) =
     if pad != nil:
       g.raw = pad
       g.instanceId = ge.which
+      syncGamepadEdges(g)
   elif ev.`type` == SDL_EVENT_GAMEPAD_REMOVED and g.raw != nil:
     let ge = cast[ptr SDL_GamepadDeviceEvent](ev)
     if ge.which == g.instanceId:
@@ -73,40 +102,44 @@ func normAxis(raw: int16): float32 {.inline.} =
   let v = clampF(float32(raw) / 32767.0'f32, -1.0'f32, 1.0'f32)
   if abs(v) < AxisDeadzone: 0.0'f32 else: v
 
-proc sampleGamepad*(g: var GamepadHandle; aimWorld: var Vec3; tankPos: Vec3;
-                    twinStick: bool): GamepadSample =
-  result = default(GamepadSample)
-  let pad = g.raw
-  if pad == nil: return
+proc sampleGamepadDrive(pad: ptr SDL_Gamepad; aimWorld: var Vec3; tankPos: Vec3;
+                        twinStick: bool; res: var GamepadSample) =
   let lx = normAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX))
   let ly = -normAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY))
   let rx = normAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX))
   let ry = -normAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY))
   let rt = float32(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) / 32767.0'f32
   let lt = float32(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER)) / 32767.0'f32
-
   if twinStick:
-    result.leftCmd = ly
-    result.rightCmd = ry
+    res.leftCmd = ly
+    res.rightCmd = ry
   else:
     let thr = clampF(ly + rt - lt, -1.0'f32, 1.0'f32)
-    result.leftCmd = clampF(thr + lx * 0.95'f32, -1.0'f32, 1.0'f32)
-    result.rightCmd = clampF(thr - lx * 0.95'f32, -1.0'f32, 1.0'f32)
+    res.leftCmd = clampF(thr + lx * 0.95'f32, -1.0'f32, 1.0'f32)
+    res.rightCmd = clampF(thr - lx * 0.95'f32, -1.0'f32, 1.0'f32)
     if rx * rx + ry * ry > 0.04'f32:
       aimWorld = v3(clampF(tankPos.x + rx * 14.0'f32, 2.0'f32, float32(GridW - 3)),
                     tankPos.y,
                     clampF(tankPos.z - ry * 14.0'f32, 2.0'f32, float32(GridD - 3)))
 
-  let fireDown = rt > 0.55'f32 or SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)
-  let northDown = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_NORTH)
-  let backDown = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK)
+func hasActiveGamepadInput(s: GamepadSample): bool {.inline.} =
+  abs(s.leftCmd) > 0.01'f32 or abs(s.rightCmd) > 0.01'f32 or
+    s.fire or s.unflip or s.cycleCam or s.boost
+
+proc sampleGamepad*(g: var GamepadHandle; aimWorld: var Vec3; tankPos: Vec3;
+                    twinStick: bool): GamepadSample =
+  result = default(GamepadSample)
+  let pad = g.raw
+  if pad == nil: return
+  sampleGamepadDrive(pad, aimWorld, tankPos, twinStick, result)
+  var fireDown, northDown, backDown = false
+  readButtonEdges(pad, fireDown, northDown, backDown)
   result.fire = fireDown and not g.prevFire
   result.unflip = northDown and not g.prevNorth
   result.cycleCam = backDown and not g.prevBack
   result.boost = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)
   g.prevFire = fireDown; g.prevNorth = northDown; g.prevBack = backDown
-  result.active = abs(result.leftCmd) > 0.01'f32 or abs(result.rightCmd) > 0.01'f32 or
-                  result.fire or result.unflip or result.cycleCam or result.boost
+  result.active = hasActiveGamepadInput(result)
 
 proc triggerGamepadEvent(pad: ptr SDL_Gamepad; ev: AudioEvent; localSlot: int; localPos: Vec3) =
   case ev.kind

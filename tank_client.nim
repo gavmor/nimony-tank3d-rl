@@ -46,7 +46,7 @@ const
   ShadowSize = 1024'u32
 
 type
-  Mat4 = array[16, float32]
+  Mat4* = array[16, float32]
   Vec4 = array[4, float32]
 
   TerrainUbo = object
@@ -63,10 +63,10 @@ type
     fogCol: Vec4
     lightVP: Mat4
 
-  ClientMode = enum
+  ClientMode* = enum
     cmVsAi, cmSpectate, cmHost, cmJoin
 
-  CamMode = enum
+  CamMode* = enum
     camChase, camGunner, camOverview
 
   # Every active GPU handle is strictly non-nil; optional window/readback handles use `nil ptr`.
@@ -102,7 +102,7 @@ type
     activeGateMesh, idleGateMesh: GpuMesh
     reticleMesh, shellMesh, particleMesh: GpuMesh
 
-  GpuSession = object
+  GpuSession* = object
     case
     of GpuDisabled:
       discard
@@ -111,11 +111,11 @@ type
 
 # --- Matrix math (column-major, SDL_gpu / Vulkan [0..1] depth, +Y up) ------
 
-func mat4Ident(): Mat4 =
+func mat4Ident*(): Mat4 =
   result = default(Mat4)
   result[0] = 1.0'f32; result[5] = 1.0'f32; result[10] = 1.0'f32; result[15] = 1.0'f32
 
-func mat4PerspZO(fovy: Radians; asp, nearZ, farZ: float32): Mat4 =
+func mat4PerspZO*(fovy: Radians; asp, nearZ, farZ: float32): Mat4 =
   result = default(Mat4)
   let f = float32(1.0 / tan(float64(toF32(fovy)) * 0.5))
   let nf = 1.0'f32 / (nearZ - farZ)
@@ -139,7 +139,7 @@ func mat4Scale(s: float32): Mat4 =
   result = default(Mat4)
   result[0] = s; result[5] = s; result[10] = s; result[15] = 1.0'f32
 
-func mat4LookAt(eye, ctr, up: Vec3): Mat4 =
+func mat4LookAt*(eye, ctr, up: Vec3): Mat4 =
   result = default(Mat4)
   var zx = eye.x - ctr.x
   var zy = eye.y - ctr.y
@@ -167,7 +167,7 @@ func mat4LookAt(eye, ctr, up: Vec3): Mat4 =
   result[14] = -(zx*eye.x + zy*eye.y + zz*eye.z)
   result[15] = 1.0'f32
 
-func mat4Mul(a, b: Mat4): Mat4 =
+func mat4Mul*(a, b: Mat4): Mat4 =
   result = default(Mat4)
   for c in 0 ..< 4:
     for r in 0 ..< 4:
@@ -270,6 +270,26 @@ proc appendBox(v: var seq[float32]; cx, cy, cz, hx, hy, hz, r, g, b: float32) =
       v.add(f.n[0]); v.add(f.n[1]); v.add(f.n[2])
       v.add(r); v.add(g); v.add(b)
 
+proc submitBufferUpload(dev: ptr SDL_GPUDevice; tbuf: ptr SDL_GPUTransferBuffer;
+                        gpuBuf: ptr SDL_GPUBuffer; sizeBytes: uint32): bool =
+  let cmd = SDL_AcquireGPUCommandBuffer(dev)
+  if cmd == nil:
+    echo "ERROR: SDL_AcquireGPUCommandBuffer failed: ", SDL_GetError()
+    return false
+  let cp = SDL_BeginGPUCopyPass(cmd)
+  if cp == nil:
+    echo "ERROR: SDL_BeginGPUCopyPass failed: ", SDL_GetError()
+    discard SDL_SubmitGPUCommandBuffer(cmd)
+    return false
+  var src = SDL_GPUTransferBufferLocation(transfer_buffer: tbuf, offset: 0'u32)
+  var dst = SDL_GPUBufferRegion(buffer: gpuBuf, offset: 0'u32, size: sizeBytes)
+  SDL_UploadToGPUBuffer(cp, addr src, addr dst, false)
+  SDL_EndGPUCopyPass(cp)
+  if not SDL_SubmitGPUCommandBuffer(cmd):
+    echo "ERROR: SDL_SubmitGPUCommandBuffer failed: ", SDL_GetError()
+    return false
+  result = true
+
 proc uploadBuffer(dev: ptr SDL_GPUDevice; usage: uint32; data: pointer; sizeBytes: uint32): nil ptr SDL_GPUBuffer =
   var bInfo = default(SDL_GPUBufferCreateInfo)
   bInfo.usage = usage
@@ -285,27 +305,27 @@ proc uploadBuffer(dev: ptr SDL_GPUDevice; usage: uint32; data: pointer; sizeByte
   if tbuf == nil:
     SDL_ReleaseGPUBuffer(dev, gpuBuf)
     return nil
+
+  var ok = false
   let mapped = SDL_MapGPUTransferBuffer(dev, tbuf, false)
-  if mapped != nil:
+  if mapped == nil:
+    echo "ERROR: SDL_MapGPUTransferBuffer failed: ", SDL_GetError()
+  else:
     discard cMemcpy(mapped, data, csize_t(sizeBytes))
     SDL_UnmapGPUTransferBuffer(dev, tbuf)
+    ok = submitBufferUpload(dev, tbuf, gpuBuf, sizeBytes)
 
-  let cmd = SDL_AcquireGPUCommandBuffer(dev)
-  if cmd != nil:
-    let cp = SDL_BeginGPUCopyPass(cmd)
-    if cp != nil:
-      var src = SDL_GPUTransferBufferLocation(transfer_buffer: tbuf, offset: 0'u32)
-      var dst = SDL_GPUBufferRegion(buffer: gpuBuf, offset: 0'u32, size: sizeBytes)
-      SDL_UploadToGPUBuffer(cp, addr src, addr dst, false)
-      SDL_EndGPUCopyPass(cp)
-    discard SDL_SubmitGPUCommandBuffer(cmd)
   SDL_ReleaseGPUTransferBuffer(dev, tbuf)
+  if not ok:
+    SDL_ReleaseGPUBuffer(dev, gpuBuf)
+    return nil
   result = gpuBuf
 
 proc createGpuMesh(dev: ptr SDL_GPUDevice; verts: var seq[float32]; ok: var bool): ptr SDL_GPUBuffer =
   let byteLen = uint32(verts.len * sizeof(float32))
   let buf = uploadBuffer(dev, SDL_GPU_BUFFERUSAGE_VERTEX, addr verts[0], byteLen)
   if buf == nil:
+    echo "ERROR: failed to upload GPU mesh buffer"
     ok = false
     quit(1)
   result = buf
@@ -694,7 +714,9 @@ proc initGpuDeviceAndWindow(headless: bool; w, h: uint32): GpuDeviceInit =
   if drv != nil: echo "SDL_gpu driver: ", drv
   if headless:
     createOffscreenTarget(createdDev, w, h, result.colorFmt, result)
-    result.ok = true
+    result.ok = result.offColorTex != nil and result.readbackBuf != nil
+    if not result.ok:
+      echo "ERROR: failed to create offscreen render target: ", SDL_GetError()
     return
   let wNonNil = result.win
   if wNonNil == nil or not SDL_ClaimWindowForGPUDevice(createdDev, wNonNil):
@@ -754,31 +776,36 @@ proc initGpuSession(shaderDir, modelPath: string; headless: bool): GpuSession =
   ensureDepthTex(rr, w, h)
   result = GpuActive(r: rr)
 
-proc uploadSoilTexture(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer; g: SoilGrid) =
+proc uploadSoilTexture(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer; g: SoilGrid): bool =
   ## Guaranteed non-nil `r.dev`, `r.soilTransfer`, `r.soilTex`, and `cmd` capability token.
   let mapped = SDL_MapGPUTransferBuffer(r.dev, r.soilTransfer, true)
-  if mapped != nil:
-    let dst = cast[ptr UncheckedArray[float32]](mapped)
-    for i in 0 ..< GridCells:
-      let o = i * 4
-      dst[o + 0] = g.height[i]
-      dst[o + 1] = g.baseHeight[i]
-      dst[o + 2] = g.softness[i]
-      dst[o + 3] = g.rutDepth[i]
-    SDL_UnmapGPUTransferBuffer(r.dev, r.soilTransfer)
+  if mapped == nil:
+    echo "ERROR: SDL_MapGPUTransferBuffer (soil) failed: ", SDL_GetError()
+    return false
+  let dst = cast[ptr UncheckedArray[float32]](mapped)
+  for i in 0 ..< GridCells:
+    let o = i * 4
+    dst[o + 0] = g.height[i]
+    dst[o + 1] = g.baseHeight[i]
+    dst[o + 2] = g.softness[i]
+    dst[o + 3] = g.rutDepth[i]
+  SDL_UnmapGPUTransferBuffer(r.dev, r.soilTransfer)
 
   let cp = SDL_BeginGPUCopyPass(cmd)
-  if cp != nil:
-    var src = SDL_GPUTextureTransferInfo(
-      transfer_buffer: r.soilTransfer, offset: 0'u32,
-      pixels_per_row: uint32(GridW), rows_per_layer: uint32(GridD)
-    )
-    var reg = SDL_GPUTextureRegion(
-      texture: r.soilTex, mip_level: 0'u32, layer: 0'u32,
-      x: 0'u32, y: 0'u32, z: 0'u32, w: uint32(GridW), h: uint32(GridD), d: 1'u32
-    )
-    SDL_UploadToGPUTexture(cp, addr src, addr reg, true)
-    SDL_EndGPUCopyPass(cp)
+  if cp == nil:
+    echo "ERROR: SDL_BeginGPUCopyPass (soil) failed: ", SDL_GetError()
+    return false
+  var src = SDL_GPUTextureTransferInfo(
+    transfer_buffer: r.soilTransfer, offset: 0'u32,
+    pixels_per_row: uint32(GridW), rows_per_layer: uint32(GridD)
+  )
+  var reg = SDL_GPUTextureRegion(
+    texture: r.soilTex, mip_level: 0'u32, layer: 0'u32,
+    x: 0'u32, y: 0'u32, z: 0'u32, w: uint32(GridW), h: uint32(GridD), d: 1'u32
+  )
+  SDL_UploadToGPUTexture(cp, addr src, addr reg, true)
+  SDL_EndGPUCopyPass(cp)
+  result = true
 
 proc drawGpuMesh(cmd: ptr SDL_GPUCommandBuffer; rp: ptr SDL_GPURenderPass;
                  mesh: GpuMesh; vp, model: Mat4; emissive: float32;
@@ -981,6 +1008,32 @@ proc submitAndReadback(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
       writePpmScreenshot(mappedPx, tw, th, outShotPath)
     SDL_UnmapGPUTransferBuffer(r.dev, rbBuf)
 
+proc drawMainColorPass(r: GpuRenderer; cmd: ptr SDL_GPUCommandBuffer;
+                       targetTex: ptr SDL_GPUTexture; rs: RenderState;
+                       grid: SoilGrid; vfx: VfxSystem; focusIdx: int;
+                       eye: Vec3; vp, lightVP: Mat4;
+                       aimWorld: Vec3; showReticle: bool) =
+  var colorInfo = default(SDL_GPUColorTargetInfo)
+  colorInfo.texture = targetTex
+  colorInfo.clear_color = SDL_FColor(r: 0.08'f32, g: 0.12'f32, b: 0.18'f32, a: 1.0'f32)
+  colorInfo.load_op = SDL_GPU_LOADOP_CLEAR; colorInfo.store_op = SDL_GPU_STOREOP_STORE
+  var depthInfo = default(SDL_GPUDepthStencilTargetInfo)
+  depthInfo.texture = r.depthTex; depthInfo.clear_depth = 1.0'f32
+  depthInfo.load_op = SDL_GPU_LOADOP_CLEAR; depthInfo.store_op = SDL_GPU_STOREOP_DONT_CARE
+  depthInfo.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; depthInfo.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE
+
+  let rp = SDL_BeginGPURenderPass(cmd, addr colorInfo, 1'u32, addr depthInfo)
+  if rp != nil:
+    var fUbo = FragUbo(camPos: [eye.x, eye.y, eye.z, 1.0'f32],
+                       fogCol: [0.08'f32, 0.12'f32, 0.18'f32, 1.0'f32],
+                       lightVP: lightVP)
+    SDL_PushGPUFragmentUniformData(cmd, 0'u32, addr fUbo, uint32(sizeof(FragUbo)))
+    var shBind = SDL_GPUTextureSamplerBinding(texture: r.shadowTex, sampler: r.shadowSampler)
+    SDL_BindGPUFragmentSamplers(rp, 0'u32, addr shBind, 1'u32)
+    drawTerrainPass(r, cmd, rp, r.terrainPipe, vp)
+    drawWorldMeshes(r, cmd, rp, rs, grid, vfx, focusIdx, vp, aimWorld, showReticle)
+    SDL_EndGPURenderPass(rp)
+
 proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; vfx: VfxSystem;
                  focusIdx: int; camMode: CamMode; orbitYawOff: float32; tuning: var HudTuning;
                  telem: var HudTelemetry; soilParams: var SoilParams;
@@ -1002,7 +1055,9 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; vfx: VfxSy
   let th = rt.h
 
   ensureDepthTex(r, tw, th)
-  uploadSoilTexture(r, cmd, grid)
+  if not uploadSoilTexture(r, cmd, grid):
+    discard SDL_SubmitGPUCommandBuffer(cmd)
+    return
   prepareClientHud(r.headless, cmd, tw, th, rs, focusIdx, tuning, telem,
                    soilParams, menuBufs, session, hudActions)
 
@@ -1016,26 +1071,7 @@ proc renderScene(r: var GpuRenderer; rs: RenderState; grid: SoilGrid; vfx: VfxSy
                    mat4LookAt(eye, ctr, v3(0.0'f32, 1.0'f32, 0.0'f32)))
   outVp = vp
 
-  var colorInfo = default(SDL_GPUColorTargetInfo)
-  colorInfo.texture = targetTex
-  colorInfo.clear_color = SDL_FColor(r: 0.08'f32, g: 0.12'f32, b: 0.18'f32, a: 1.0'f32)
-  colorInfo.load_op = SDL_GPU_LOADOP_CLEAR; colorInfo.store_op = SDL_GPU_STOREOP_STORE
-  var depthInfo = default(SDL_GPUDepthStencilTargetInfo)
-  depthInfo.texture = r.depthTex; depthInfo.clear_depth = 1.0'f32
-  depthInfo.load_op = SDL_GPU_LOADOP_CLEAR; depthInfo.store_op = SDL_GPU_STOREOP_DONT_CARE
-  depthInfo.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; depthInfo.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE
-
-  let rp = SDL_BeginGPURenderPass(cmd, addr colorInfo, 1'u32, addr depthInfo)
-  if rp != nil:
-    var fUbo = FragUbo(camPos: [eye.x, eye.y, eye.z, 1.0'f32],
-                       fogCol: [0.08'f32, 0.12'f32, 0.18'f32, 1.0'f32],
-                       lightVP: lightVP)
-    SDL_PushGPUFragmentUniformData(cmd, 0'u32, addr fUbo, uint32(sizeof(FragUbo)))
-    var shBind = SDL_GPUTextureSamplerBinding(texture: r.shadowTex, sampler: r.shadowSampler)
-    SDL_BindGPUFragmentSamplers(rp, 0'u32, addr shBind, 1'u32)
-    drawTerrainPass(r, cmd, rp, r.terrainPipe, vp)
-    drawWorldMeshes(r, cmd, rp, rs, grid, vfx, focusIdx, vp, aimWorld, showReticle)
-    SDL_EndGPURenderPass(rp)
+  drawMainColorPass(r, cmd, targetTex, rs, grid, vfx, focusIdx, eye, vp, lightVP, aimWorld, showReticle)
 
   when defined(hud):
     var uiColor = default(SDL_GPUColorTargetInfo)
@@ -1132,62 +1168,64 @@ proc chooseAiAction(pol: PpoPolicy; bot: ScriptedBotPolicy; obs: array[ObsDim, f
     actPolicy(bot, obs)
 
 type
-  ClientConfig = object
-    mode: ClientMode
-    explicitMode: bool
-    hostIp: string
-    port: uint16
-    roomCode: string
-    weightsPath: string
-    shaderDir: string
-    modelPath: string
-    shotPath: string
-    shotOnPhase: string
-    recordPath: string
-    recordRepPath: string
-    playRepPath: string
-    inputDelay: int
-    cdTicksOverride: int
-    shotSteps: int
-    maxFrames: int
-    initCam: CamMode
-    headless: bool
-    localSlot: int
+  ClientConfig* = object
+    mode*: ClientMode
+    explicitMode*: bool
+    hostIp*: string
+    port*: uint16
+    roomCode*: string
+    weightsPath*: string
+    shaderDir*: string
+    modelPath*: string
+    shotPath*: string
+    shotOnPhase*: string
+    recordPath*: string
+    recordRepPath*: string
+    playRepPath*: string
+    inputDelay*: int
+    cdTicksOverride*: int
+    shotSteps*: int
+    maxFrames*: int
+    initCam*: CamMode
+    headless*: bool
+    localSlot*: int
 
-  ClientApp = object
-    prevWorld: ptr ClientWorld
-    world: ptr ClientWorld
-    ring: ptr UncheckedArray[ClientWorld]
-    localInps: ptr UncheckedArray[NetInput]
-    remoteInps: ptr UncheckedArray[NetInput]
-    remoteKnown: ptr UncheckedArray[uint8]
-    audioQ: AudioQueue
-    visualErr: array[2, Vec3]
-    tuning: HudTuning
-    telem: HudTelemetry
-    menuBufs: HudMenuBufs
-    hudActions: HudActions
-    wan: WanSyncState
-    vfx: VfxSystem
-    repFrames: seq[ReplayFrame]
-    repMode: bool
-    camMode: CamMode
-    orbitYawOff: float32
-    overYaw: float32
-    overPitch: float32
-    overDist: float32
-    dragging: bool
-    aimWorld: Vec3
-    lastVp: Mat4
-    lastRemote: NetInput
-    rollbackCount: int
-    maxRollbackDepth: int
-    running: bool
-    pendingFire: bool
-    pendingUnflip: bool
-    holdYaw: Radians
-    holdYawActive: bool
-    lastTitleMs: uint64
+  ClientApp* = object
+    prevWorld*: ptr ClientWorld
+    world*: ptr ClientWorld
+    ring*: ptr UncheckedArray[ClientWorld]
+    localInps*: ptr UncheckedArray[NetInput]
+    remoteInps*: ptr UncheckedArray[NetInput]
+    remoteKnown*: ptr UncheckedArray[uint8]
+    audioQ*: AudioQueue
+    visualErr*: array[2, Vec3]
+    tuning*: HudTuning
+    telem*: HudTelemetry
+    menuBufs*: HudMenuBufs
+    hudActions*: HudActions
+    wan*: WanSyncState
+    vfx*: VfxSystem
+    repFrames*: seq[ReplayFrame]
+    repMode*: bool
+    camMode*: CamMode
+    orbitYawOff*: float32
+    overYaw*: float32
+    overPitch*: float32
+    overDist*: float32
+    dragging*: bool
+    aimWorld*: Vec3
+    lastVp*: Mat4
+    lastRemote*: NetInput
+    rollbackCount*: int
+    maxRollbackDepth*: int
+    running*: bool
+    pendingFire*: bool
+    pendingUnflip*: bool
+    holdYaw*: Radians
+    holdYawActive*: bool
+    wasGameplayPhase*: bool
+    hudReady*: bool
+    lastTitleMs*: uint64
 
 proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
   result = true
@@ -1294,7 +1332,7 @@ proc seedInputDelaySlots(app: var ClientApp) =
     app.remoteInps[k] = default(NetInput)
     app.remoteKnown[k] = 1'u8
 
-proc initClientApp(cfg: ClientConfig): ClientApp =
+proc initClientApp*(cfg: ClientConfig): ClientApp =
   let prevWorld = cast[ptr ClientWorld](alloc0(sizeof(ClientWorld)))
   let world = cast[ptr ClientWorld](alloc0(sizeof(ClientWorld)))
   let ring = cast[ptr UncheckedArray[ClientWorld]](alloc0(sizeof(ClientWorld) * RingSize))
@@ -1322,11 +1360,22 @@ proc initClientApp(cfg: ClientConfig): ClientApp =
     aimWorld: v3(44.0'f32, 2.0'f32, 11.5'f32), lastVp: mat4Ident(),
     lastRemote: default(NetInput), rollbackCount: 0, maxRollbackDepth: 0,
     running: true, pendingFire: false, pendingUnflip: false,
-    holdYaw: Radians(0.0'f32), holdYawActive: false, lastTitleMs: 0'u64
+    holdYaw: Radians(0.0'f32), holdYawActive: false,
+    wasGameplayPhase: false, lastTitleMs: 0'u64
   )
   seedInputDelaySlots(result)
 
-proc resetMatchWorld(app: var ClientApp; keepSoilParams: bool) =
+proc resetMatchPresentation(audioPtr, padPtr: nil pointer) =
+  when defined(audio):
+    if audioPtr != nil:
+      resetAudioWatermarks(cast[ptr AudioEngine](audioPtr)[])
+  else:
+    discard audioPtr
+  if padPtr != nil:
+    resetGamepadHaptics(cast[ptr GamepadHandle](padPtr)[])
+
+proc resetMatchWorld*(app: var ClientApp; keepSoilParams: bool;
+                      audioPtr: nil pointer = nil; padPtr: nil pointer = nil) =
   let sp = app.world.soilParams
   let delayN = app.wan.inputDelay
   initClientWorld(app.world[], 0'i32, app.tuning.centerlineStart)
@@ -1335,16 +1384,19 @@ proc resetMatchWorld(app: var ClientApp; keepSoilParams: bool) =
   copyWorld(app.prevWorld[], app.world[])
   copyWorld(app.ring[0], app.world[])
   for i in 0 ..< MaxFramesBuf: app.remoteKnown[i] = 0'u8
+  app.audioQ.len = 0
   app.wan = initWanSync(delayN)
   app.vfx = initVfxSystem()
   seedInputDelaySlots(app)
   app.visualErr = [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)]
   app.lastRemote = default(NetInput)
   app.holdYawActive = false
+  app.wasGameplayPhase = false
   app.rollbackCount = 0
   app.maxRollbackDepth = 0
+  resetMatchPresentation(audioPtr, padPtr)
 
-proc freeClientApp(app: ClientApp) =
+proc freeClientApp*(app: ClientApp) =
   dealloc(app.remoteKnown); dealloc(app.remoteInps); dealloc(app.localInps)
   dealloc(app.ring); dealloc(app.world); dealloc(app.prevWorld)
 
@@ -1431,7 +1483,8 @@ proc runHeadlessOfflineCapture(cfg: ClientConfig; app: var ClientApp; gpuSess: v
     echo "Recorded ", cfg.shotSteps, " RGBA8 frames (1280x720) -> ", cfg.recordPath
   echo "WorldState FNV-1a64 = ", stateHash(app.world[])
 
-proc handleKeyDown(ke: ptr SDL_KeyboardEvent; app: var ClientApp; cfg: ClientConfig) =
+proc handleKeyDown(ke: ptr SDL_KeyboardEvent; app: var ClientApp; cfg: ClientConfig;
+                   audioPtr, padPtr: nil pointer) =
   if ke.repeat: return
   if ke.scancode == SDL_SCANCODE_ESCAPE: app.running = false
   elif ke.scancode == SDL_SCANCODE_C:
@@ -1444,14 +1497,15 @@ proc handleKeyDown(ke: ptr SDL_KeyboardEvent; app: var ClientApp; cfg: ClientCon
   elif ke.scancode == SDL_SCANCODE_G:
     app.tuning.centerlineStart = not app.tuning.centerlineStart
     if cfg.mode == cmVsAi or cfg.mode == cmSpectate:
-      resetMatchWorld(app, keepSoilParams = true)
+      resetMatchWorld(app, keepSoilParams = true, audioPtr, padPtr)
   elif ke.scancode == SDL_SCANCODE_F:
     app.pendingUnflip = true
     app.holdYawActive = false
   elif ke.scancode == SDL_SCANCODE_R and (cfg.mode == cmVsAi or cfg.mode == cmSpectate):
-    resetMatchWorld(app, keepSoilParams = true)
+    resetMatchWorld(app, keepSoilParams = true, audioPtr, padPtr)
 
-proc handleMouseMotion(mm: ptr SDL_MouseMotionEvent; app: var ClientApp; gpuSess: GpuSession) =
+proc handleMouseMotion*(mm: ptr SDL_MouseMotionEvent; app: var ClientApp;
+                        viewW, viewH: uint32; uiMouse: bool) =
   if app.dragging:
     if app.camMode == camOverview:
       app.overYaw += mm.xrel * 0.008'f32
@@ -1459,18 +1513,12 @@ proc handleMouseMotion(mm: ptr SDL_MouseMotionEvent; app: var ClientApp; gpuSess
     else:
       app.orbitYawOff -= mm.xrel * 0.007'f32
       app.tuning.orbitPitch = clampF(app.tuning.orbitPitch + mm.yrel * 0.005'f32, 0.14'f32, 1.15'f32)
-  else:
-    case gpuSess
-    of GpuDisabled(): discard
-    of GpuActive(r):
-      if r.w > 0 and r.h > 0:
-        let ndcX = (mm.x / float32(r.w)) * 2.0'f32 - 1.0'f32
-        let ndcY = 1.0'f32 - (mm.y / float32(r.h)) * 2.0'f32
-        discard raycastSoil(app.world.grid, app.lastVp, ndcX, ndcY, app.aimWorld)
+  elif not uiMouse and viewW > 0'u32 and viewH > 0'u32:
+    let ndcX = (mm.x / float32(viewW)) * 2.0'f32 - 1.0'f32
+    let ndcY = 1.0'f32 - (mm.y / float32(viewH)) * 2.0'f32
+    discard raycastSoil(app.world.grid, app.lastVp, ndcX, ndcY, app.aimWorld)
 
-proc handleMouseButtonOrWheel(ev: ptr SDL_Event; app: var ClientApp) =
-  var uiMouse = false
-  when defined(hud): uiMouse = igWantCaptureMouse()
+proc handleMouseButtonOrWheel*(ev: ptr SDL_Event; app: var ClientApp; uiMouse: bool) =
   if ev.`type` == SDL_EVENT_MOUSE_BUTTON_DOWN and not uiMouse:
     let mb = cast[ptr SDL_MouseButtonEvent](ev)
     if mb.button == SDL_BUTTON_RIGHT or mb.button == SDL_BUTTON_MIDDLE or app.camMode == camOverview:
@@ -1488,22 +1536,42 @@ proc handleMouseButtonOrWheel(ev: ptr SDL_Event; app: var ClientApp) =
     else:
       app.tuning.chaseDist = clampF(app.tuning.chaseDist - mw.y * 1.0'f32, 7.5'f32, 28.0'f32)
 
-proc pollSdlEvents(app: var ClientApp; cfg: ClientConfig; gpuSess: GpuSession; padPtr: nil pointer) =
+proc wantHudCaptureMouse(app: ClientApp): bool {.inline.} =
+  when defined(hud):
+    if app.hudReady: return igWantCaptureMouse()
+  else:
+    discard app
+  result = false
+
+proc wantHudCaptureKeyboard(app: ClientApp): bool {.inline.} =
+  when defined(hud):
+    if app.hudReady: return igWantCaptureKeyboard()
+  else:
+    discard app
+  result = false
+
+proc pollSdlEvents(app: var ClientApp; cfg: ClientConfig; gpuSess: GpuSession;
+                   audioPtr, padPtr: nil pointer) =
+  var vw, vh = 0'u32
+  case gpuSess
+  of GpuDisabled(): discard
+  of GpuActive(r): vw = r.w; vh = r.h
   var ev = default(SDL_Event)
   while SDL_PollEvent(addr ev):
-    when defined(hud): igProcessSdlEvent(addr ev)
+    when defined(hud):
+      if app.hudReady: igProcessSdlEvent(addr ev)
     if padPtr != nil:
       onGamepadEvent(cast[ptr GamepadHandle](padPtr)[], addr ev)
+    let uiMouse = wantHudCaptureMouse(app)
+    let uiKb = wantHudCaptureKeyboard(app)
     if ev.`type` == SDL_EVENT_QUIT:
       app.running = false
     elif ev.`type` == SDL_EVENT_KEY_DOWN:
-      var uiKb = false
-      when defined(hud): uiKb = igWantCaptureKeyboard()
-      if not uiKb: handleKeyDown(cast[ptr SDL_KeyboardEvent](addr ev), app, cfg)
+      if not uiKb: handleKeyDown(cast[ptr SDL_KeyboardEvent](addr ev), app, cfg, audioPtr, padPtr)
     elif ev.`type` == SDL_EVENT_MOUSE_MOTION:
-      handleMouseMotion(cast[ptr SDL_MouseMotionEvent](addr ev), app, gpuSess)
+      handleMouseMotion(cast[ptr SDL_MouseMotionEvent](addr ev), app, vw, vh, uiMouse)
     else:
-      handleMouseButtonOrWheel(addr ev, app)
+      handleMouseButtonOrWheel(addr ev, app, uiMouse)
 
 proc unpackInputPacket(pkt: ptr ENetPacket; app: var ClientApp;
                        earliestMispred: var int32; settleMode: bool) =
@@ -1581,17 +1649,31 @@ proc applyHumanSteerAssists(app: var ClientApp; curSlot: int; thr: float32;
   else:
     app.holdYawActive = false
 
-proc sampleKeyboardInput(app: var ClientApp; curSlot: int; padPtr: nil pointer): NetInput =
-  let ks = SDL_GetKeyboardState(nil)
-  var thr = (if ks[SDL_SCANCODE_W] or ks[SDL_SCANCODE_UP]: 1.0'f32 else: 0.0'f32) -
-            (if ks[SDL_SCANCODE_S] or ks[SDL_SCANCODE_DOWN]: 1.0'f32 else: 0.0'f32)
-  var str = (if ks[SDL_SCANCODE_D] or ks[SDL_SCANCODE_RIGHT]: 1.0'f32 else: 0.0'f32) -
-            (if ks[SDL_SCANCODE_A] or ks[SDL_SCANCODE_LEFT]: 1.0'f32 else: 0.0'f32)
-  var lc, rc = 0.0'f32
+func keyDown(ks: ptr UncheckedArray[bool]; a, b: int): bool {.inline.} =
+  ks[a] or ks[b]
+
+proc readKeyboardControls(ks: ptr UncheckedArray[bool]; uiKb: bool;
+                          thr, str: var float32; boost, braking: var bool) =
+  ## Held-key capture policy: while ImGui wants keyboard capture (`uiKb`),
+  ## held keyboard movement, boost, and brake yield neutral input; once capture
+  ## clears, live SDL keyboard state resumes on the next sampled tick.
+  if uiKb:
+    thr = 0.0'f32; str = 0.0'f32; boost = false; braking = false
+    return
+  thr = (if keyDown(ks, SDL_SCANCODE_W, SDL_SCANCODE_UP): 1.0'f32 else: 0.0'f32) -
+        (if keyDown(ks, SDL_SCANCODE_S, SDL_SCANCODE_DOWN): 1.0'f32 else: 0.0'f32)
+  str = (if keyDown(ks, SDL_SCANCODE_D, SDL_SCANCODE_RIGHT): 1.0'f32 else: 0.0'f32) -
+        (if keyDown(ks, SDL_SCANCODE_A, SDL_SCANCODE_LEFT): 1.0'f32 else: 0.0'f32)
+  boost = keyDown(ks, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT)
+  braking = ks[SDL_SCANCODE_SPACE]
+
+proc sampleHumanInput*(app: var ClientApp; curSlot: int; padPtr: nil pointer;
+                       ks: ptr UncheckedArray[bool]; uiKb: bool): NetInput =
+  var thr, str, lc, rc = 0.0'f32
+  var boost, braking = false
+  readKeyboardControls(ks, uiKb, thr, str, boost, braking)
   var fire = app.pendingFire
   var unflip = app.pendingUnflip
-  var boost = ks[SDL_SCANCODE_LSHIFT] or ks[SDL_SCANCODE_RSHIFT]
-  let braking = ks[SDL_SCANCODE_SPACE]
   mergeGamepadInput(app, padPtr, curSlot, lc, rc, fire, unflip, boost)
   let aimYaw = Radians(float32(arctan2(float64(-(app.aimWorld.z - app.world.tanks[curSlot].pos.z)),
                                        float64(app.aimWorld.x - app.world.tanks[curSlot].pos.x))))
@@ -1607,6 +1689,9 @@ proc sampleKeyboardInput(app: var ClientApp; curSlot: int; padPtr: nil pointer):
   result = packInput(lc, rc, aimYaw, fire, unflip, boost)
   app.pendingFire = false
   app.pendingUnflip = false
+
+proc sampleKeyboardInput(app: var ClientApp; curSlot: int; padPtr: nil pointer): NetInput =
+  sampleHumanInput(app, curSlot, padPtr, SDL_GetKeyboardState(nil), wantHudCaptureKeyboard(app))
 
 proc sampleLocalInput(cfg: ClientConfig; app: var ClientApp; curSlot, f: int;
                       pol: PpoPolicy; fallbackBot: ScriptedBotPolicy;
@@ -1677,40 +1762,42 @@ proc maybeFinishRace(cfg: ClientConfig; app: var ClientApp;
     discard
 
 proc applyMenuIntent(cfg: var ClientConfig; app: var ClientApp;
-                     sched: ptr TickScheduler; session: ptr NetSession) =
+                     sched: ptr TickScheduler; session: ptr NetSession;
+                     audioPtr, padPtr: nil pointer) =
   case app.hudActions.menuIntent
   of miNone: discard
   of miVsAi:
     cfg.mode = cmVsAi; cfg.localSlot = 0
     session[] = NetSession(phase: npOffline)
-    resetMatchWorld(app, keepSoilParams = true)
+    resetMatchWorld(app, keepSoilParams = true, audioPtr, padPtr)
   of miSpectate:
     cfg.mode = cmSpectate; cfg.localSlot = 0
     session[] = NetSession(phase: npOffline)
-    resetMatchWorld(app, keepSoilParams = true)
+    resetMatchWorld(app, keepSoilParams = true, audioPtr, padPtr)
   of miHost, miJoin:
     cfg.hostIp = bufToStr(app.menuBufs.hostIpBuf)
     cfg.port = uint16(safeParseInt(bufToStr(app.menuBufs.portBuf), 17400))
     cfg.roomCode = bufToStr(app.menuBufs.roomBuf)
     cfg.mode = if app.hudActions.menuIntent == miHost: cmHost else: cmJoin
     cfg.localSlot = if cfg.mode == cmJoin: 1 else: 0
-    resetMatchWorld(app, keepSoilParams = false)
+    resetMatchWorld(app, keepSoilParams = false, audioPtr, padPtr)
     if not startNetLobby(cfg, sched, session):
       session[] = NetSession(phase: npMenu)
 
 proc applyHudActions(cfg: var ClientConfig; app: var ClientApp;
-                     sched: ptr TickScheduler; session: ptr NetSession) =
+                     sched: ptr TickScheduler; session: ptr NetSession;
+                     audioPtr, padPtr: nil pointer) =
   if app.hudActions.resetSoilReq and session[].phase == npOffline:
-    resetMatchWorld(app, keepSoilParams = false)
+    resetMatchWorld(app, keepSoilParams = false, audioPtr, padPtr)
   if session[].phase == npMenu and app.hudActions.menuIntent != miNone:
-    applyMenuIntent(cfg, app, sched, session)
+    applyMenuIntent(cfg, app, sched, session, audioPtr, padPtr)
   if session[].phase == npFinished:
     if app.hudActions.rematchReq:
       sendRematchSignal(session[])
     elif app.hudActions.backToMenuReq:
       shutdownSession(session[])
       session[] = NetSession(phase: npMenu)
-      resetMatchWorld(app, keepSoilParams = false)
+      resetMatchWorld(app, keepSoilParams = false, audioPtr, padPtr)
   app.hudActions = default(HudActions)
 
 proc stepReplayTick(app: var ClientApp) =
@@ -1721,40 +1808,60 @@ proc stepReplayTick(app: var ClientApp) =
   let rf = app.repFrames[f]
   advanceBackend(app.world[], app.prevWorld[], rf.i0, rf.i1, app.audioQ)
 
-proc stepSimTick(cfg: var ClientConfig; app: var ClientApp; sched: var TickScheduler;
-                 session: var NetSession; gpuSess: var GpuSession;
-                 pol: PpoPolicy; fallbackBot: ScriptedBotPolicy; padPtr: nil pointer) =
+proc stepGameplayTick(cfg: ClientConfig; app: var ClientApp;
+                      session: var NetSession;
+                      pol: PpoPolicy; fallbackBot: ScriptedBotPolicy;
+                      padPtr: nil pointer) =
+  if app.repMode:
+    stepReplayTick(app); return
+  if not app.wasGameplayPhase:
+    app.wasGameplayPhase = true
+    if padPtr != nil:
+      syncGamepadEdges(cast[ptr GamepadHandle](padPtr)[])
+  pumpActiveNet(session, app)
+  let f = int(app.world.frame)
+  if (cfg.maxFrames > 0 and f >= cfg.maxFrames) or f >= MaxFramesBuf:
+    app.running = false
+    return
+  let curSlot = if session.phase == npActive: int(session.localPlayer) else: cfg.localSlot
+  let targetF = min(f + int(app.wan.inputDelay), MaxFramesBuf - 1)
+  let lInp = sampleLocalInput(cfg, app, curSlot, f, pol, fallbackBot, padPtr)
+  app.localInps[targetF] = lInp
+  let activeLocal = app.localInps[f]
+  copyWorld(app.ring[f and RingMask], app.world[])
+  let rInp = sendAndPredictRemote(session, app, f, targetF, pol, fallbackBot)
+  let i0 = if curSlot == 0: activeLocal else: rInp
+  let i1 = if curSlot == 1: activeLocal else: rInp
+  advanceBackend(app.world[], app.prevWorld[], i0, i1, app.audioQ)
+  advanceConfirmedFrame(app.wan, app.remoteKnown, app.world.frame)
+  maybeSendSyncCheck(app.wan, session, app.world.frame, app.ring)
+  maybeFinishRace(cfg, app, session, curSlot)
+
+proc stepSimTick*(cfg: var ClientConfig; app: var ClientApp; sched: var TickScheduler;
+                  session: var NetSession; gpuSess: var GpuSession;
+                  pol: PpoPolicy; fallbackBot: ScriptedBotPolicy;
+                  audioPtr, padPtr: nil pointer) =
+  let prevPhase = session.phase
   stepScheduler(sched)
+  if prevPhase == npCountdown and session.phase == npActive:
+    resetMatchWorld(app, keepSoilParams = false, audioPtr, padPtr)
   case session.phase
   of npMenu, npWaitingForPeer, npConnecting, npCountdown:
+    app.wasGameplayPhase = false
     maybeCaptureLobbyShot(cfg, app, session, gpuSess)
   of npFinished:
+    app.wasGameplayPhase = false
     if pollFinishedRematch(session, addr sched, addr session, cdTicksFor(cfg)):
-      resetMatchWorld(app, keepSoilParams = (session.phase == npOffline))
+      resetMatchWorld(app, keepSoilParams = (session.phase == npOffline), audioPtr, padPtr)
+    elif session.phase == npTimedOut:
+      echo "ERROR: ", session.reason
+      app.running = false
   of npTimedOut:
+    app.wasGameplayPhase = false
     echo "ERROR: ", session.reason
     app.running = false
   of npOffline, npActive:
-    if app.repMode:
-      stepReplayTick(app); return
-    pumpActiveNet(session, app)
-    let f = int(app.world.frame)
-    if (cfg.maxFrames > 0 and f >= cfg.maxFrames) or f >= MaxFramesBuf:
-      app.running = false
-      return
-    let curSlot = if session.phase == npActive: int(session.localPlayer) else: cfg.localSlot
-    let targetF = min(f + int(app.wan.inputDelay), MaxFramesBuf - 1)
-    let lInp = sampleLocalInput(cfg, app, curSlot, f, pol, fallbackBot, padPtr)
-    app.localInps[targetF] = lInp
-    let activeLocal = app.localInps[f]
-    copyWorld(app.ring[f and RingMask], app.world[])
-    let rInp = sendAndPredictRemote(session, app, f, targetF, pol, fallbackBot)
-    let i0 = if curSlot == 0: activeLocal else: rInp
-    let i1 = if curSlot == 1: activeLocal else: rInp
-    advanceBackend(app.world[], app.prevWorld[], i0, i1, app.audioQ)
-    advanceConfirmedFrame(app.wan, app.remoteKnown, app.world.frame)
-    maybeSendSyncCheck(app.wan, session, app.world.frame, app.ring)
-    maybeFinishRace(cfg, app, session, curSlot)
+    stepGameplayTick(cfg, app, session, pol, fallbackBot, padPtr)
 
 proc renderInteractiveFrame(cfg: ClientConfig; app: var ClientApp; session: NetSession;
                             gpuSess: var GpuSession; accumMs: float64; renderDtSec: float32;
@@ -1859,7 +1966,7 @@ proc runInteractiveLoop(cfg: var ClientConfig; app: var ClientApp; sched: var Ti
   var accumMs = 0.0
   while app.running:
     var renderDtSec = 1.0'f32 / 60.0'f32
-    if not cfg.headless: pollSdlEvents(app, cfg, gpuSess, padPtr)
+    if not cfg.headless: pollSdlEvents(app, cfg, gpuSess, audioPtr, padPtr)
     var ticksToRun = 0
     if cfg.headless:
       ticksToRun = 1
@@ -1871,11 +1978,11 @@ proc runInteractiveLoop(cfg: var ClientConfig; app: var ClientApp; sched: var Ti
       let tickMs = if session.phase == npActive: effectiveTickMs(app.wan) else: 33.3333
       while accumMs >= tickMs: ticksToRun += 1; accumMs -= tickMs
     for _ in 0 ..< ticksToRun:
-      stepSimTick(cfg, app, sched, session, gpuSess, pol, fallbackBot, padPtr)
+      stepSimTick(cfg, app, sched, session, gpuSess, pol, fallbackBot, audioPtr, padPtr)
       if not app.running: break
     if not cfg.headless:
       renderInteractiveFrame(cfg, app, session, gpuSess, accumMs, renderDtSec, audioPtr, padPtr)
-      applyHudActions(cfg, app, addr sched, addr session)
+      applyHudActions(cfg, app, addr sched, addr session, audioPtr, padPtr)
     else:
       renderHeadlessFrame(cfg, app, session, gpuSess, vidFile, vidOpen, audioPtr)
 
@@ -1968,13 +2075,16 @@ proc main() =
   var gpuSess: GpuSession = if wantGpu: initGpuSession(cfg.shaderDir, cfg.modelPath, cfg.headless) else: GpuDisabled()
   if wantGpu:
     case gpuSess
-    of GpuDisabled(): shutdownSession(session); return
+    of GpuDisabled():
+      echo "ERROR: GPU initialization failed for requested render/capture mode"
+      shutdownSession(session)
+      quit(1)
     of GpuActive(r): discard r
 
   var vidFile: File = default(File)
   let vidOpen = openRecordFile(cfg, vidFile)
   if cfg.recordPath.len > 0 and not vidOpen:
-    shutdownSession(session); shutdownGpuSession(gpuSess); return
+    shutdownSession(session); shutdownGpuSession(gpuSess); quit(1)
 
   when defined(hud):
     var hud = default(HudCtx)
@@ -1992,6 +2102,8 @@ proc main() =
   let padPtr: nil pointer = if not cfg.headless: addr pad else: nil
 
   var app = initClientApp(cfg)
+  when defined(hud):
+    app.hudReady = isActive(hud)
   dispatchClientMode(cfg, app, sched, session, gpuSess, pol, fallbackBot, vidFile, vidOpen, audioPtr, padPtr)
 
   closeGamepad(pad)
@@ -2001,4 +2113,5 @@ proc main() =
   shutdownGpuSession(gpuSess)
   freeClientApp(app)
 
-main()
+when isMainModule:
+  main()
