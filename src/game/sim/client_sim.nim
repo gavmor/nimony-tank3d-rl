@@ -3,6 +3,7 @@
 # Tree-local direct-call purity of `deterministicSim:` blocks is checked at compile time by `plugins/check_sim_purity.nim`.
 
 {.passC: "-ffp-contract=off".}
+{.feature: "staticContracts".}
 
 import std / math
 import game/sim/tank3d_core
@@ -234,7 +235,7 @@ func interpolate*(a, b: ClientWorld; alpha: float32; visualErr: array[2, Vec3]):
   result.finishFrame = b.finishFrame
   result.winner = b.winner
 
-proc pushAudio*(q: var AudioQueue; ev: AudioEvent) {.inline.} =
+func pushAudio*(q: var AudioQueue; ev: AudioEvent) {.inline.} =
   ## Append to fixed-capacity queue; explicit drop-newest overflow policy (#78)
   ## increments `q.dropped` (saturating at high(uint32)) instead of dropping silently.
   if q.len < MaxAudioEvents:
@@ -243,12 +244,12 @@ proc pushAudio*(q: var AudioQueue; ev: AudioEvent) {.inline.} =
   elif q.dropped < high(uint32):
     q.dropped += 1'u32
 
-proc resetAudioQueue*(q: var AudioQueue) {.inline.} =
+func resetAudioQueue*(q: var AudioQueue) {.inline.} =
   ## Clear pending events and reset cumulative overflow drop counter.
   q.len = 0
   q.dropped = 0'u32
 
-proc pruneAudioQueueFrom*(q: var AudioQueue; fromFrame: SimFrame) =
+func pruneAudioQueueFrom*(q: var AudioQueue; fromFrame: SimFrame) =
   ## Reconcile pending undrained presentation events on rollback (#38):
   ## drop queued entries with `ev.frame >= fromFrame`, preserving order of earlier frames.
   let oldLen = int(q.len)
@@ -260,7 +261,7 @@ proc pruneAudioQueueFrom*(q: var AudioQueue; fromFrame: SimFrame) =
         q.events[dst] = q.events[i]
       q.len += 1
 
-proc resetEventWatermarks*(wm: var EventWatermarks) =
+func resetEventWatermarks*(wm: var EventWatermarks) =
   ## Reset per-match per-(kind, sourceId) SimFrame deduplication watermarks.
   for i in 0 ..< 2:
     wm.lastCannonFrame[i] = SimFrame(0'u32)
@@ -270,13 +271,14 @@ proc resetEventWatermarks*(wm: var EventWatermarks) =
     wm.hasImpact[i] = false
     wm.hasSlip[i] = false
 
-func posSeenInBatch(buf: array[MaxAudioEvents, Vec3]; count: int; p: Vec3): bool =
+func posSeenInBatch(buf: array[MaxAudioEvents, Vec3]; count: int; p: Vec3): bool {.
+    requires: (count >= 0 and count <= MaxAudioEvents).} =
   for i in 0 ..< count:
     if buf[i].x == p.x and buf[i].y == p.y and buf[i].z == p.z:
       return true
   result = false
 
-proc advanceDedupBatchFrame*(b: var EventDedupBatch; frame: SimFrame) =
+func advanceDedupBatchFrame*(b: var EventDedupBatch; frame: SimFrame) =
   if b.hasCurFrame and b.curFrame == frame:
     return
   b.hasCurFrame = true
@@ -287,7 +289,7 @@ proc advanceDedupBatchFrame*(b: var EventDedupBatch; frame: SimFrame) =
     b.cannonCount[s] = 0
     b.impactCount[s] = 0
 
-proc shouldDispatchPosEvent(hasPrev: var bool; lastFrame: var SimFrame;
+func shouldDispatchPosEvent(hasPrev: var bool; lastFrame: var SimFrame;
                             isOpen: var bool; seen: var array[MaxAudioEvents, Vec3];
                             seenCount: var int; frame: SimFrame; pos: Vec3): bool =
   ## Policy (#38 / #55): per-(kind, sourceId) monotonic SimFrame watermark.
@@ -300,17 +302,18 @@ proc shouldDispatchPosEvent(hasPrev: var bool; lastFrame: var SimFrame;
     seenCount = 1
     seen[0] = pos
     return true
-  if frame == lastFrame and isOpen and not posSeenInBatch(seen, seenCount, pos):
-    if seenCount < MaxAudioEvents:
-      seen[seenCount] = pos
-      seenCount += 1
+  let cnt = clampGridCoord(seenCount, 0, MaxAudioEvents)
+  if frame == lastFrame and isOpen and not posSeenInBatch(seen, cnt, pos):
+    if cnt < MaxAudioEvents:
+      seen[cnt] = pos
+      seenCount = cnt + 1
     return true
   result = false
 
-proc shouldDispatchEvent*(wm: var EventWatermarks; batch: var EventDedupBatch;
+func shouldDispatchEvent*(wm: var EventWatermarks; batch: var EventDedupBatch;
                           ev: AudioEvent): bool =
   ## Shared rollback-safe presentation filter across AudioEngine, VfxSystem, and GamepadHandle.
-  let sid = int(ev.sourceId) and 1
+  let sid = clampGridCoord(int(ev.sourceId) and 1, 0, 1)
   advanceDedupBatchFrame(batch, ev.frame)
   case ev.kind
   of evCannonFire:
@@ -349,17 +352,18 @@ proc initClientWorld*(w: var ClientWorld; domainRand: int32; centerlineStart: bo
     w.turretYaw[i] = 0.0'f32
     w.turretPitch[i] = 0.04'f32
 
-proc buildObsForTank*(w: ClientWorld; idx: int): array[ObsDim, float32] =
+func buildObsForTank*(w: ClientWorld; idx: int): array[ObsDim, float32] =
   ## Zero-copy observation projection (#45): avoids 96 KiB EnvSlot stack memset + SoilGrid memcpy.
-  result = buildObsCore(w.grid, w.tanks[idx], w.gateIdx[idx])
+  let ti = clampGridCoord(idx, 0, 1)
+  result = buildObsCore(w.grid, w.tanks[ti], w.gateIdx[ti])
 
-proc blastCrater*(w: var ClientWorld; wx, wz: float32) =
+func blastCrater*(w: var ClientWorld; wx, wz: float32) =
   deterministicSim:
     let cx = int(wx + 0.5'f32)
     let cz = int(wz + 0.5'f32)
     let r = clampF(w.soilParams.craterRadius, 1.0'f32, 6.0'f32)
     let depthScale = clampF(w.soilParams.craterDepth, 0.1'f32, 2.0'f32)
-    let span = int(r * 1.3'f32) + 1
+    let span = clampGridCoord(int(r * 1.3'f32) + 1, 1, 16)
     for dz in -span .. span:
       for dx in -span .. span:
         let ix = cx + dx
@@ -383,9 +387,10 @@ proc blastCrater*(w: var ClientWorld; wx, wz: float32) =
             w.maxRut = w.grid.rutDepth[cell]
         elif dist < r * 1.25'f32:
           let t = (dist - r * 0.72'f32) / (r * 0.53'f32)
-          w.grid.height[cell] += float32(sin(float64(t) * PI)) * 0.24'f32
+          let rimAdd = float32(sin(float64(t) * PI)) * 0.24'f32
+          applyCappedCraterRimCell(w.grid, ix, iz, rimAdd, depthScale)
 
-proc packInput*(lCmd, rCmd: float32; aimYaw: Radians; fire, unflip, boost: bool): NetInput =
+func packInput*(lCmd, rCmd: float32; aimYaw: Radians; fire, unflip, boost: bool): NetInput =
   result = default(NetInput)
   result.lCmdQ = int16(clampF(lCmd, -1.0'f32, 1.0'f32) * 1000.0'f32)
   result.rCmdQ = int16(clampF(rCmd, -1.0'f32, 1.0'f32) * 1000.0'f32)
@@ -396,10 +401,11 @@ proc packInput*(lCmd, rCmd: float32; aimYaw: Radians; fire, unflip, boost: bool)
   if boost: fl = fl or 4'u8
   result.flags = fl
 
-proc inputsEqual*(a, b: NetInput): bool {.inline.} =
+func inputsEqual*(a, b: NetInput): bool {.inline.} =
   a.lCmdQ == b.lCmdQ and a.rCmdQ == b.rCmdQ and a.aimYawQ == b.aimYawQ and a.flags == b.flags
 
-proc fireTankShell(w: var ClientWorld; i: int; curFrame: SimFrame; audioQ: var AudioQueue) =
+func fireTankShell(w: var ClientWorld; i: int; curFrame: SimFrame; audioQ: var AudioQueue) {.
+    requires: (i >= 0 and i < 2).} =
   deterministicSim:
     w.fireCd[i] = 42'i32
     w.recoil[i] = 1.0'f32
@@ -423,10 +429,11 @@ proc fireTankShell(w: var ClientWorld; i: int; curFrame: SimFrame; audioQ: var A
         pushAudio(audioQ, AudioEvent(frame: curFrame, sourceId: uint8(i), kind: evCannonFire, muzzlePos: muzzle))
         break
 
-proc checkTankGate(w: var ClientWorld; i: int) {.inline.} =
+func checkTankGate(w: var ClientWorld; i: int) {.inline,
+    requires: (i >= 0 and i < 2).} =
   deterministicSim:
     if int(w.gateIdx[i]) >= TotalGates: return
-    let cp = int(w.gateIdx[i]) mod NumCps
+    let cp = clampGridCoord(int(w.gateIdx[i]) mod NumCps, 0, NumCps - 1)
     let gx = Checkpoints[cp][0] - w.tanks[i].pos.x
     let gz = Checkpoints[cp][1] - w.tanks[i].pos.z
     if gx*gx + gz*gz < GateRadius * GateRadius:
@@ -435,7 +442,8 @@ proc checkTankGate(w: var ClientWorld; i: int) {.inline.} =
         w.finishFrame[i] = w.frame + 1'i32
         if w.winner < 0'i8: w.winner = int8(i)
 
-proc stepSingleTank(w: var ClientWorld; i: int; inp: NetInput; curFrame: SimFrame; audioQ: var AudioQueue) =
+func stepSingleTank(w: var ClientWorld; i: int; inp: NetInput; curFrame: SimFrame; audioQ: var AudioQueue) {.
+    requires: (i >= 0 and i < 2).} =
   deterministicSim:
     let lCmd = float32(inp.lCmdQ) * 0.001'f32
     let rCmd = float32(inp.rCmdQ) * 0.001'f32
@@ -458,7 +466,7 @@ proc stepSingleTank(w: var ClientWorld; i: int; inp: NetInput; curFrame: SimFram
       fireTankShell(w, i, curFrame, audioQ)
     checkTankGate(w, i)
 
-proc resolveTankBumperCollision(w: var ClientWorld) =
+func resolveTankBumperCollision(w: var ClientWorld) =
   deterministicSim:
     let dx = w.tanks[1].pos.x - w.tanks[0].pos.x
     let dz = w.tanks[1].pos.z - w.tanks[0].pos.z
@@ -476,7 +484,8 @@ proc resolveTankBumperCollision(w: var ClientWorld) =
       w.tanks[0].vel.x -= nx * imp; w.tanks[0].vel.z -= nz * imp
       w.tanks[1].vel.x += nx * imp; w.tanks[1].vel.z += nz * imp
 
-proc applyHeImpact(w: var ClientWorld; sIdx: int; curFrame: SimFrame; audioQ: var AudioQueue) =
+func applyHeImpact(w: var ClientWorld; sIdx: int; curFrame: SimFrame; audioQ: var AudioQueue) {.
+    requires: (sIdx >= 0 and sIdx < MaxShells).} =
   deterministicSim:
     let sp = w.shells[sIdx].pos
     blastCrater(w, sp.x, sp.z)
@@ -493,7 +502,7 @@ proc applyHeImpact(w: var ClientWorld; sIdx: int; curFrame: SimFrame; audioQ: va
         w.tanks[ti].vel.y += k * 0.65'f32
     w.shells[sIdx].active = 0'u8
 
-proc shellHitTank(w: ClientWorld; sp: Vec3; owner: uint8): bool =
+func shellHitTank(w: ClientWorld; sp: Vec3; owner: uint8): bool =
   deterministicSim:
     for ti in 0 ..< 2:
       if uint8(ti) != owner:
@@ -503,7 +512,7 @@ proc shellHitTank(w: ClientWorld; sp: Vec3; owner: uint8): bool =
           return true
     result = false
 
-proc stepBallisticShells(w: var ClientWorld; curFrame: SimFrame; audioQ: var AudioQueue) =
+func stepBallisticShells(w: var ClientWorld; curFrame: SimFrame; audioQ: var AudioQueue) =
   deterministicSim:
     for sIdx in 0 ..< MaxShells:
       if w.shells[sIdx].active == 0'u8: continue
@@ -520,7 +529,7 @@ proc stepBallisticShells(w: var ClientWorld; curFrame: SimFrame; audioQ: var Aud
       if sp.y <= gh + 0.1'f32 or shellHitTank(w, sp, w.shells[sIdx].owner):
         applyHeImpact(w, sIdx, curFrame, audioQ)
 
-proc stepClientWorld*(w: var ClientWorld; inp0, inp1: NetInput;
+func stepClientWorld*(w: var ClientWorld; inp0, inp1: NetInput;
                       audioQ: var AudioQueue; isResim: bool) =
   deterministicSim:
     let inps = [inp0, inp1]

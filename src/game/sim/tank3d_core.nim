@@ -2,6 +2,7 @@
 # Used by both the C-ABI shared library (tank3d_vec_env.nim) and pure-Nimony PPO (train_ppo.nim).
 
 {.passC: "-ffp-contract=off".}
+{.feature: "staticContracts".}
 
 import std / math
 
@@ -80,8 +81,21 @@ const
     craterDepth: 0.75'f32
   )
 
+  BalancedSoilParams* = SoilParams(
+    sinkageRate: 0.016'f32,
+    bermRatio: 0.16'f32,
+    thixotropy: 0.16'f32,
+    mudDragScale: 0.68'f32,
+    bellyDragScale: 0.55'f32,
+    craterRadius: 3.0'f32,
+    craterDepth: 0.60'f32
+  )
+
 func defaultSoilParams*(): SoilParams {.inline.} =
   DefaultSoilParams
+
+func balancedSoilParams*(): SoilParams {.inline.} =
+  BalancedSoilParams
 
 type
 
@@ -164,7 +178,7 @@ func integrateQuat*(q: Quat; w: Vec3; dt: float32): Quat {.inline.} =
   let dw = (-w.x * q.x - w.y * q.y - w.z * q.z) * half
   normQuat(Quat(x: q.x + dx, y: q.y + dy, z: q.z + dz, w: q.w + dw))
 
-proc nextU64*(s: var uint64): uint64 =
+func nextU64*(s: var uint64): uint64 =
   var x = s
   x = x xor (x shr 12)
   x = x xor (x shl 25)
@@ -172,17 +186,44 @@ proc nextU64*(s: var uint64): uint64 =
   s = x
   result = x * 2685821657736338717'u64
 
-proc rand01*(s: var uint64): float32 =
+func rand01*(s: var uint64): float32 =
   float32(float64(nextU64(s) shr 11) * (1.0 / 9007199254740992.0))
 
-proc randNormal*(s: var uint64): float32 =
+func randNormal*(s: var uint64): float32 =
   var u1 = float64(nextU64(s) shr 11) * (1.0 / 9007199254740992.0)
   if u1 < 1e-12: u1 = 1e-12
   let u2 = float64(nextU64(s) shr 11) * (1.0 / 9007199254740992.0)
   result = float32(sqrt(-2.0 * ln(u1)) * cos(2.0 * PI * u2))
 
-func cellIdx*(ix, iz: int): int {.inline.} =
+func clampGridCoord*(v, lo, hi: int): int {.inline,
+    requires: lo <= hi,
+    ensures: (result >= lo and result <= hi).} =
+  if v < lo: return lo
+  if v > hi: return hi
+  return v
+
+func cellIdx*(ix, iz: int): int {.inline,
+    requires: (ix >= 0 and ix < GridW and iz >= 0 and iz < GridD),
+    ensures: (result >= 0 and result < GridCells).} =
   iz * GridW + ix
+
+func heightAt*(g: var SoilGrid; ix, iz: int): var float32 {.establishesBorrow, inline,
+    requires: (ix >= 0 and ix < GridW and iz >= 0 and iz < GridD).} =
+  let idx = cellIdx(ix, iz)
+  {.assert: (idx >= 0 and idx < GridCells).}
+  g.height[idx]
+
+func applyCappedCraterRimCell*(g: var SoilGrid; ix, iz: int;
+                               rimAdd, depthScale: float32) {.inline,
+    requires: (ix >= 0 and ix < GridW and iz >= 0 and iz < GridD).} =
+  ## Add HE crater rim uplift capped at `baseHeight + 0.72 * depthScale` (#52)
+  ## without lowering terrain already raised above the cap by adjacent berms.
+  let idx = cellIdx(ix, iz)
+  let safeDepth = if depthScale > 0.0'f32: depthScale else: 0.0'f32
+  let maxRim = g.baseHeight[idx] + 0.72'f32 * safeDepth
+  let curH = heightAt(g, ix, iz)
+  if curH < maxRim:
+    heightAt(g, ix, iz) = min(maxRim, curH + rimAdd)
 
 # --- Terrain & Physics -----------------------------------------------------
 
@@ -191,7 +232,8 @@ func mudPatch(x, z, cx, cz, rx, rz: float64): float64 {.inline.} =
   let mz = (z - cz) / rz
   exp(-(mx * mx + mz * mz))
 
-proc initCircuitCell(g: var SoilGrid; ix, iz: int; mudShiftX, mudShiftZ: float32) =
+func initCircuitCell(g: var SoilGrid; ix, iz: int; mudShiftX, mudShiftZ: float32) {.
+    requires: (ix >= 0 and ix < GridW and iz >= 0 and iz < GridD).} =
   let z = float64(iz)
   let x = float64(ix)
   let ex = (x - 32.0) / 21.5
@@ -221,7 +263,7 @@ proc initCircuitCell(g: var SoilGrid; ix, iz: int; mudShiftX, mudShiftZ: float32
   g.softness[idx] = float32(soft)
   g.rutDepth[idx] = 0.0'f32
 
-proc stampDomainRandRuts(g: var SoilGrid; rng: var uint64) =
+func stampDomainRandRuts(g: var SoilGrid; rng: var uint64) =
   for rIdx in 0 ..< 3:
     let ang = float64(rand01(rng)) * 2.0 * PI
     let rad = 0.86 + float64(rand01(rng)) * 0.26
@@ -237,7 +279,7 @@ proc stampDomainRandRuts(g: var SoilGrid; rng: var uint64) =
           g.height[idx] -= cut
           g.rutDepth[idx] += cut
 
-proc initCircuit*(g: var SoilGrid; rng: var uint64; domainRand: int32) =
+func initCircuit*(g: var SoilGrid; rng: var uint64; domainRand: int32) =
   let mudShiftX = if domainRand != 0: (rand01(rng) - 0.5'f32) * 8.0'f32 else: 0.0'f32
   let mudShiftZ = if domainRand != 0: (rand01(rng) - 0.5'f32) * 6.0'f32 else: 0.0'f32
   for iz in 0 ..< GridD:
@@ -249,12 +291,12 @@ proc initCircuit*(g: var SoilGrid; rng: var uint64; domainRand: int32) =
 func bilerp4(v00, v10, v01, v11, fx, fz: float32): float32 {.inline.} =
   (v00 + (v10 - v00) * fx) * (1.0'f32 - fz) + (v01 + (v11 - v01) * fx) * fz
 
-proc sampleSoil*(g: SoilGrid; wx, wz: float32;
+func sampleSoil*(g: SoilGrid; wx, wz: float32;
                  hOut, softOut, rutOut: var float32; nOut: var Vec3) =
   let cx = clampF(wx / CellSize, 1.0'f32, float32(GridW - 3))
   let cz = clampF(wz / CellSize, 1.0'f32, float32(GridD - 3))
-  let ix = int(cx)
-  let iz = int(cz)
+  let ix = clampGridCoord(int(cx), 1, GridW - 3)
+  let iz = clampGridCoord(int(cz), 1, GridD - 3)
   let fx = cx - float32(ix)
   let fz = cz - float32(iz)
 
@@ -276,13 +318,13 @@ proc sampleSoil*(g: SoilGrid; wx, wz: float32;
   let invL = 1.0'f32 / float32(sqrt(float64(dhdx * dhdx + 1.0'f32 + dhdz * dhdz)))
   nOut = v3(-dhdx * invL, invL, -dhdz * invL)
 
-proc sampleSoilObs*(g: SoilGrid; wx, wz: float32;
+func sampleSoilObs*(g: SoilGrid; wx, wz: float32;
                     hOut, softOut, rutOut: var float32) {.inline.} =
   ## Fast bilinear soil probe for observations (omits surface-normal sqrt/div).
   let cx = clampF(wx / CellSize, 1.0'f32, float32(GridW - 3))
   let cz = clampF(wz / CellSize, 1.0'f32, float32(GridD - 3))
-  let ix = int(cx)
-  let iz = int(cz)
+  let ix = clampGridCoord(int(cx), 1, GridW - 3)
+  let iz = clampGridCoord(int(cz), 1, GridD - 3)
   let fx = cx - float32(ix)
   let fz = cz - float32(iz)
 
@@ -295,28 +337,26 @@ proc sampleSoilObs*(g: SoilGrid; wx, wz: float32;
   softOut = bilerp4(g.softness[i00], g.softness[i10], g.softness[i01], g.softness[i11], fx, fz)
   rutOut = bilerp4(g.rutDepth[i00], g.rutDepth[i10], g.rutDepth[i01], g.rutDepth[i11], fx, fz)
 
-func inRutBounds(ix, iz: int): bool {.inline.} =
-  ix >= 2 and ix < GridW - 2 and iz >= 2 and iz < GridD - 2
-
-proc depositRutBerm(g: var SoilGrid; ix, iz: int;
-                    sideDirX, sideDirZ, berm: float32) {.inline.} =
+func depositRutBerm(g: var SoilGrid; ix, iz: int;
+                    sideDirX, sideDirZ, berm: float32) {.inline,
+    requires: (ix >= 2 and ix < GridW - 2 and iz >= 2 and iz < GridD - 2).} =
   let sx = if sideDirX > 0.35'f32: 1 elif sideDirX < -0.35'f32: -1 else: 0
   let sz = if sideDirZ > 0.35'f32: 1 elif sideDirZ < -0.35'f32: -1 else: 0
   if sx != 0 or sz != 0:
-    g.height[cellIdx(ix + sx, iz + sz)] += berm
-    g.height[cellIdx(ix - sx, iz - sz)] += berm
+    heightAt(g, ix + sx, iz + sz) += berm
+    heightAt(g, ix - sx, iz - sz) += berm
   else:
-    g.height[cellIdx(ix, iz + 1)] += berm
-    g.height[cellIdx(ix, iz - 1)] += berm
+    heightAt(g, ix, iz + 1) += berm
+    heightAt(g, ix, iz - 1) += berm
 
-proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
+func carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
                         loadN, slipSpeed, soft: float32;
                         sideDirX, sideDirZ: float32;
                         carvedTotal: var float32; maxRut: var float32;
                         sp: SoilParams = DefaultSoilParams) =
   let ix = int(wx / CellSize + 0.5'f32)
   let iz = int(wz / CellSize + 0.5'f32)
-  if not inRutBounds(ix, iz):
+  if ix < 2 or ix >= GridW - 2 or iz < 2 or iz >= GridD - 2:
     return
 
   let idx = cellIdx(ix, iz)
@@ -345,7 +385,7 @@ proc carveMultiPassRut*(g: var SoilGrid; wx, wz: float32;
   if g.softness[idx] > 0.45'f32:
     g.softness[idx] = min(0.98'f32, g.softness[idx] + delta * sp.thixotropy)
 
-proc computeContactFrame(fwd, gN: Vec3; tFwd, tLat: var Vec3) {.inline.} =
+func computeContactFrame(fwd, gN: Vec3; tFwd, tLat: var Vec3) {.inline.} =
   tFwd = fwd - gN * dot(fwd, gN)
   let tfL = float32(sqrt(float64(lenSq(tFwd))))
   if tfL > 1e-4'f32: tFwd = tFwd * (1.0'f32 / tfL) else: tFwd = v3(1.0'f32, 0.0'f32, 0.0'f32)
@@ -353,7 +393,7 @@ proc computeContactFrame(fwd, gN: Vec3; tFwd, tLat: var Vec3) {.inline.} =
   let tlL = float32(sqrt(float64(lenSq(tLat))))
   if tlL > 1e-4'f32: tLat = tLat * (1.0'f32 / tlL) else: tLat = v3(0.0'f32, 0.0'f32, 1.0'f32)
 
-proc computeWheelForce(wVel, gN, fwd: Vec3; comp, soft, rut, desiredV: float32;
+func computeWheelForce(wVel, gN, fwd: Vec3; comp, soft, rut, desiredV: float32;
                        sp: SoilParams; fNormOut, slipOut: var float32): Vec3 =
   let clampedComp = clampF(comp, 0.0'f32, SuspRestLen + 0.55'f32)
   let vNorm = dot(wVel, gN)
@@ -382,10 +422,10 @@ proc computeWheelForce(wVel, gN, fwd: Vec3; comp, soft, rut, desiredV: float32;
 
   result = gN * fNorm + tFwd * (fDrive + mudDrag) + tLat * fLat
 
-proc stepWheelContact(g: var SoilGrid; t: Tank3D; wi: int;
+func stepWheelContact(g: var SoilGrid; t: Tank3D; wi: int;
                       fwd, right: Vec3; force, torque: var Vec3;
                       rutAccum, carvedTotal, maxRut: var float32;
-                      sp: SoilParams) =
+                      sp: SoilParams) {.requires: (wi >= 0 and wi < 6).} =
   let localW = v3(WheelX[wi], WheelRestY, WheelZ[wi])
   let rWorld = rotVec(t.q, localW)
   let wPos = t.pos + rWorld
@@ -405,7 +445,7 @@ proc stepWheelContact(g: var SoilGrid; t: Tank3D; wi: int;
     carveMultiPassRut(g, wPos.x, wPos.z, fNorm, abs(slip), soft, right.x, right.z, carvedTotal, maxRut, sp)
     rutAccum += rut
 
-proc applyBellyContact(g: SoilGrid; t: var Tank3D;
+func applyBellyContact(g: SoilGrid; t: var Tank3D;
                        force, torque: var Vec3; sp: SoilParams) =
   var hullH, hullSoft, hullRut = 0.0'f32
   var hullN = v3(0.0'f32, 1.0'f32, 0.0'f32)
@@ -422,7 +462,7 @@ proc applyBellyContact(g: SoilGrid; t: var Tank3D;
   else:
     t.bellyDrag = 0.0'f32
 
-proc integrateTankBody(t: var Tank3D; force, torque: Vec3) =
+func integrateTankBody(t: var Tank3D; force, torque: Vec3) =
   const
     InvMass = 1.0'f32 / 4200.0'f32
     InvIx = 1.0'f32 / 3800.0'f32
@@ -455,7 +495,7 @@ proc integrateTankBody(t: var Tank3D; force, torque: Vec3) =
   if newUp.y < 0.25'f32:
     t.flipped = true
 
-proc stepTank3D*(g: var SoilGrid; t: var Tank3D;
+func stepTank3D*(g: var SoilGrid; t: var Tank3D;
                  leftCmd, rightCmd: float32;
                  carvedTotal: var float32; maxRut: var float32;
                  sp: SoilParams = DefaultSoilParams) =
@@ -483,16 +523,16 @@ proc stepTank3D*(g: var SoilGrid; t: var Tank3D;
   applyBellyContact(g, t, force, torque, sp)
   integrateTankBody(t, force, torque)
 
-proc checkpointDirDist(pos: Vec3; gateIdx: int;
+func checkpointDirDist(pos: Vec3; gateIdx: int;
                        dirOut: var Vec3; distOut: var float32) {.inline.} =
-  let cp = gateIdx mod NumCps
+  let cp = clampGridCoord(gateIdx mod NumCps, 0, NumCps - 1)
   let gx = Checkpoints[cp][0] - pos.x
   let gz = Checkpoints[cp][1] - pos.z
   distOut = float32(sqrt(float64(gx * gx + gz * gz)))
   let inv = if distOut > 1e-4'f32: 1.0'f32 / distOut else: 0.0'f32
   dirOut = v3(gx * inv, 0.0'f32, gz * inv)
 
-proc fillSoilLookaheadObs(g: SoilGrid; pos: Vec3; fwd: Vec3; obs: var array[ObsDim, float32]) =
+func fillSoilLookaheadObs(g: SoilGrid; pos: Vec3; fwd: Vec3; obs: var array[ObsDim, float32]) =
   var hfx = fwd.x
   var hfz = fwd.z
   let hfl = float32(sqrt(float64(hfx * hfx + hfz * hfz)))
@@ -522,7 +562,7 @@ proc fillSoilLookaheadObs(g: SoilGrid; pos: Vec3; fwd: Vec3; obs: var array[ObsD
     sampleSoilObs(g, px2, pz2, sh, ss, sr)
     obs[17 + j] = clampF((sh - baseH) * 0.45'f32, -2.0'f32, 2.0'f32)
 
-proc buildObsCore*(g: SoilGrid; t: Tank3D; gateIdx: int32): array[ObsDim, float32] =
+func buildObsCore*(g: SoilGrid; t: Tank3D; gateIdx: int32): array[ObsDim, float32] =
   ## Zero-copy observation builder accepting read-only SoilGrid/Tank3D directly (#45).
   result = default(array[ObsDim, float32])
   let fwd = rotVec(t.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
@@ -550,16 +590,16 @@ proc buildObsCore*(g: SoilGrid; t: Tank3D; gateIdx: int32): array[ObsDim, float3
   fillSoilLookaheadObs(g, t.pos, fwd, result)
   result[20] = clampF(t.bellyDrag * 2.0'f32, 0.0'f32, 2.0'f32)
 
-proc buildObsArray*(e: EnvSlot): array[ObsDim, float32] =
+func buildObsArray*(e: EnvSlot): array[ObsDim, float32] =
   result = buildObsCore(e.grid, e.tank, e.gateIdx)
 
 func distToCheckpoint(pos: Vec3; gateIdx: int32): float32 {.inline.} =
-  let cp = int(gateIdx) mod NumCps
+  let cp = clampGridCoord(int(gateIdx) mod NumCps, 0, NumCps - 1)
   let dx = Checkpoints[cp][0] - pos.x
   let dz = Checkpoints[cp][1] - pos.z
   float32(sqrt(float64(dx * dx + dz * dz)))
 
-proc resetSlot*(e: var EnvSlot) =
+func resetSlot*(e: var EnvSlot) =
   initCircuit(e.grid, e.rng, e.domainRand)
   let jitterX = if e.domainRand != 0: (rand01(e.rng) - 0.5'f32) * 3.0'f32 else: 0.0'f32
   let jitterZ = if e.domainRand != 0: (rand01(e.rng) - 0.5'f32) * 2.5'f32 else: 0.0'f32
@@ -588,7 +628,7 @@ proc resetSlot*(e: var EnvSlot) =
   e.carvedTotal = 0.0'f32
   e.maxRut = 0.0'f32
 
-proc evalStepOutcome(e: var EnvSlot; lCmd, rCmd: float32): StepOutcome =
+func evalStepOutcome(e: var EnvSlot; lCmd, rCmd: float32): StepOutcome =
   # Time-limit semantics (#28): EpisodeSteps is an external truncation because
   # remaining time is omitted from ObsDim=21. Precedence when coinciding on
   # step EpisodeSteps: completion/flip (true termination, truncated=false,
@@ -622,12 +662,12 @@ proc evalStepOutcome(e: var EnvSlot; lCmd, rCmd: float32): StepOutcome =
     maxRut: e.maxRut, epSteps: e.stepCount
   )
 
-proc stepSlot*(e: var EnvSlot; lCmd, rCmd: float32): StepOutcome =
+func stepSlot*(e: var EnvSlot; lCmd, rCmd: float32): StepOutcome =
   result = evalStepOutcome(e, lCmd, rCmd)
   if result.done:
     resetSlot(e)
 
-proc stepSlotCapture*(e: var EnvSlot; lCmd, rCmd: float32;
+func stepSlotCapture*(e: var EnvSlot; lCmd, rCmd: float32;
                       finalObs: var array[ObsDim, float32]): StepOutcome =
   ## Auto-reset step that captures the pre-reset final observation when
   ## `result.truncated` is true (external time-limit truncation).

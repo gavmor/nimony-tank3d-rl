@@ -9,7 +9,7 @@
 
 {.passC: "-ffp-contract=off".}
 
-import std / [syncio, math, monotimes, parfor, cmdline]
+import std / [syncio, math, monotimes, parfor, cmdline, strutils]
 import game/sim/tank3d_core, game/sim/client_sim, training/ppo_policy, training/openblas
 
 const
@@ -55,9 +55,34 @@ const
   HalfLog2Pi* = 0.9189385332'f32
   LogRatioClamp* = 4.0
 
+  LeagueSlots* = 4
+
 type
+  OppKind* = enum
+    okSoloNoFire
+    okSoloFire
+    okLeague
+
   DuelParams* = object
     p*: array[TotalParams, float32]
+
+  OppLeague* = object
+    slots*: array[LeagueSlots, DuelParams]
+    count*: int
+    nextIdx*: int
+
+  TrainCfg* = object
+    maxUpdates*: int
+    warmupUpdates*: int
+    lrScale*: float32
+    initFireBias*: float32
+    hitBonusScale*: float32
+    selfDmgPen*: float32
+    useDrSoil*: bool
+    useLeague*: bool
+    strictGate*: bool
+    initFromPath*: string
+    outPath*: string
 
   DuelBatch* = object
     obs*: array[BatchSize * O, float32]
@@ -105,7 +130,10 @@ type
     staleSteps*: int32
     seed*: int32
     vsSelf*: bool
+    oppKind*: OppKind
+    leagueSlot*: int
     rng*: uint64
+    drRng*: uint64
     telem*: RewardTelemetry
 
   EvalStats* = object
@@ -200,6 +228,67 @@ proc distToNextGate(w: ClientWorld; slot: int): float32 =
   let dz = Checkpoints[cp][1] - w.tanks[slot].pos.z
   float32(sqrt(float64(dx * dx + dz * dz)))
 
+proc defaultTrainCfg*(): TrainCfg =
+  TrainCfg(
+    maxUpdates: PpoUpdates,
+    warmupUpdates: 10,
+    lrScale: 0.55'f32,
+    initFireBias: 0.05'f32,
+    hitBonusScale: 12.0'f32,
+    selfDmgPen: 3.0'f32,
+    useDrSoil: true,
+    useLeague: true,
+    strictGate: true,
+    initFromPath: "",
+    outPath: "assets/ppo_weights_h256_duel.bin"
+  )
+
+proc pushLeagueSnapshot*(lg: ptr OppLeague; par: ptr DuelParams) =
+  lg.slots[lg.nextIdx] = par[]
+  lg.nextIdx = (lg.nextIdx + 1) mod LeagueSlots
+  if lg.count < LeagueSlots:
+    lg.count += 1
+
+proc jitterF(rng: var uint64; base, frac, lo, hi: float32): float32 {.inline.} =
+  let u = (float32(nextU32(rng) and 0x00FFFFFF'u32) / 16777216.0'f32) * 2.0'f32 - 1.0'f32
+  clampF(base * (1.0'f32 + u * frac), lo, hi)
+
+proc sampleDrSoilParams*(rng: var uint64): SoilParams =
+  ## Gradient-balanced DR soil sampler: 70% DefaultSoilParams neighborhood
+  ## + 30% BalancedSoilParams neighborhood so high-completion balanced episodes
+  ## do not overwhelm default-soil mud-finesse gradients.
+  let pick = nextU32(rng) mod 10'u32
+  if pick < 7'u32:
+    let d = DefaultSoilParams
+    result = SoilParams(
+      sinkageRate: jitterF(rng, d.sinkageRate, 0.08'f32, 0.020'f32, 0.026'f32),
+      bermRatio: jitterF(rng, d.bermRatio, 0.08'f32, 0.15'f32, 0.21'f32),
+      thixotropy: jitterF(rng, d.thixotropy, 0.08'f32, 0.18'f32, 0.25'f32),
+      mudDragScale: jitterF(rng, d.mudDragScale, 0.08'f32, 0.88'f32, 1.06'f32),
+      bellyDragScale: jitterF(rng, d.bellyDragScale, 0.08'f32, 0.88'f32, 1.06'f32),
+      craterRadius: jitterF(rng, d.craterRadius, 0.05'f32, 2.9'f32, 3.4'f32),
+      craterDepth: jitterF(rng, d.craterDepth, 0.08'f32, 0.65'f32, 0.82'f32)
+    )
+  else:
+    let b = BalancedSoilParams
+    result = SoilParams(
+      sinkageRate: jitterF(rng, b.sinkageRate, 0.12'f32, 0.012'f32, 0.020'f32),
+      bermRatio: jitterF(rng, b.bermRatio, 0.10'f32, 0.13'f32, 0.19'f32),
+      thixotropy: jitterF(rng, b.thixotropy, 0.12'f32, 0.11'f32, 0.20'f32),
+      mudDragScale: jitterF(rng, b.mudDragScale, 0.10'f32, 0.58'f32, 0.80'f32),
+      bellyDragScale: jitterF(rng, b.bellyDragScale, 0.12'f32, 0.46'f32, 0.68'f32),
+      craterRadius: jitterF(rng, b.craterRadius, 0.05'f32, 2.8'f32, 3.2'f32),
+      craterDepth: jitterF(rng, b.craterDepth, 0.08'f32, 0.52'f32, 0.68'f32)
+    )
+
+proc assignLeagueOpp*(e: int; lgCount: int; rng: var uint64): tuple[kind: OppKind, slot: int] =
+  let bucket = e and 7
+  if bucket < 3:
+    return (okSoloNoFire, 0)
+  if bucket < 5 or lgCount <= 0:
+    return (okSoloFire, 0)
+  (okLeague, int(nextU32(rng) mod uint32(lgCount)))
+
 proc resetDuelEnv*(e: var DuelEnv; seed: int32; egoSlot: int; vsSelf: bool) =
   initClientWorld(e.w, seed)
   copyWorld(e.prev, e.w)
@@ -212,6 +301,26 @@ proc resetDuelEnv*(e: var DuelEnv; seed: int32; egoSlot: int; vsSelf: bool) =
   e.staleSteps = 0'i32
   e.seed = seed
   e.vsSelf = vsSelf
+  e.oppKind = if vsSelf: okLeague else: okSoloNoFire
+  e.leagueSlot = 0
+
+proc resetDuelEnvLeague*(e: var DuelEnv; seed: int32; egoSlot: int;
+                         oppKind: OppKind; leagueSlot: int; useDrSoil: bool) =
+  initClientWorld(e.w, seed)
+  if useDrSoil:
+    e.w.soilParams = sampleDrSoilParams(e.drRng)
+  copyWorld(e.prev, e.w)
+  e.q.len = 0
+  e.egoSlot = egoSlot
+  e.prevDist = distToNextGate(e.w, egoSlot)
+  e.prevGates = 0'i32
+  e.prevRvGates = 0'i32
+  e.steps = 0'i32
+  e.staleSteps = 0'i32
+  e.seed = seed
+  e.vsSelf = oppKind == okLeague
+  e.oppKind = oppKind
+  e.leagueSlot = leagueSlot
 
 proc addBiasTanh256(mat, bias: ptr UncheckedArray[float32]; bs: int) {.inline.} =
   for b in 0 ..< bs:
@@ -360,7 +469,9 @@ proc squashedInput(w: ClientWorld; slot: int; rawA: array[A, float32]): NetInput
   packInput(a0, a1, aimYaw, fire, false, false)
 
 proc heImpactDetails*(q: AudioQueue; ego: int; rvPos, egoPos: Vec3;
-                      steps: int32; racingFwd: bool): HeBonusInfo =
+                      steps: int32; racingFwd: bool;
+                      hitBonusScale: float32 = 4.5'f32;
+                      selfDmgPen: float32 = 10.0'f32): HeBonusInfo =
   result = default(HeBonusInfo)
   for i in 0 ..< q.len:
     let ev = q.events[i]
@@ -369,10 +480,10 @@ proc heImpactDetails*(q: AudioQueue; ego: int; rvPos, egoPos: Vec3;
       let dRv = float32(sqrt(float64(lenSq(ev.hitPos - rvPos))))
       let dMe = float32(sqrt(float64(lenSq(ev.hitPos - egoPos))))
       if racingFwd and steps > 40'i32 and dRv < 6.5'f32 and dMe > 6.0'f32:
-        result.hitBonus += 4.5'f32 * (1.0'f32 - dRv / 6.5'f32)
+        result.hitBonus += hitBonusScale * (1.0'f32 - dRv / 6.5'f32)
         result.hitCount += 1'i32
       elif dMe < 4.5'f32:
-        result.selfDmg -= 10.0'f32
+        result.selfDmg -= selfDmgPen
         result.selfDmgCount += 1'i32
 
 proc heImpactBonus*(q: AudioQueue; ego: int; rvPos, egoPos: Vec3;
@@ -382,9 +493,16 @@ proc heImpactBonus*(q: AudioQueue; ego: int; rvPos, egoPos: Vec3;
 
 proc makeOppInput(e: DuelEnv; oppRaw: array[A, float32]; soloPol: PpoPolicy): NetInput =
   let rv = 1 - e.egoSlot
-  if e.vsSelf:
+  if e.vsSelf or e.oppKind == okLeague:
     return squashedInput(e.w, rv, oppRaw)
   let a2 = actGreedy(soloPol, buildObsForTank(e.w, rv))
+  if e.oppKind == okSoloFire:
+    let me = e.w.tanks[rv]; let tgt = e.w.tanks[e.egoSlot]
+    let dx = tgt.pos.x - me.pos.x; let dz = tgt.pos.z - me.pos.z
+    let aimYaw = Radians(float32(arctan2(float64(-dz), float64(dx))))
+    let d2 = dx * dx + dz * dz
+    let fire = e.w.fireCd[rv] <= 0'i32 and d2 < 35.0'f32 * 35.0'f32 and d2 > 6.0'f32 * 6.0'f32
+    return packInput(a2[0], a2[1], aimYaw, fire, false, false)
   let cp = int(e.w.gateIdx[rv]) mod NumCps
   let yaw = Radians(float32(arctan2(float64(-(Checkpoints[cp][1] - e.w.tanks[rv].pos.z)),
                                     float64(Checkpoints[cp][0] - e.w.tanks[rv].pos.x))))
@@ -436,7 +554,8 @@ proc computeStepReward(e: var DuelEnv; ego, rv: int; dGateI, dRvGateI: int32;
   (scaled, done)
 
 proc stepOneEnv*(e: var DuelEnv; egoRaw, oppRaw: array[A, float32];
-                 soloPol: PpoPolicy): tuple[rew: float32, done: bool] =
+                 soloPol: PpoPolicy; hitBonusScale: float32 = 4.5'f32;
+                 selfDmgPen: float32 = 10.0'f32): tuple[rew: float32, done: bool] =
   let ego = e.egoSlot; let rv = 1 - ego
   let egoInp = squashedInput(e.w, ego, egoRaw)
   let oppInp = makeOppInput(e, oppRaw, soloPol)
@@ -448,7 +567,8 @@ proc stepOneEnv*(e: var DuelEnv; egoRaw, oppRaw: array[A, float32];
   let dProg = if dGateI > 0'i32: 0.0'f32 else: clampF(e.prevDist - newDist, -3.5'f32, 3.5'f32)
   e.prevDist = newDist
   if dGateI > 0'i32 or dProg > 0.08'f32: e.staleSteps = 0'i32 else: e.staleSteps += 1'i32
-  let he = heImpactDetails(e.q, ego, e.w.tanks[rv].pos, e.w.tanks[ego].pos, e.steps, dGateI > 0'i32 or dProg > 0.05'f32)
+  let he = heImpactDetails(e.q, ego, e.w.tanks[rv].pos, e.w.tanks[ego].pos, e.steps,
+                           dGateI > 0'i32 or dProg > 0.05'f32, hitBonusScale, selfDmgPen)
   e.q.len = 0; e.steps += 1'i32
   computeStepReward(e, ego, rv, dGateI, dRvGateI, dProg, he)
 
@@ -481,6 +601,21 @@ proc fillStepObs(buf: ptr DuelBatch; egoW, oppW: ptr BlasWork;
       oppW.x[e * O + j] = ro[j]
       buf.obs[(base + e) * O + j] = eo[j]
 
+proc forwardLeagueSlot(lg: ptr OppLeague; slot: int; oppObs, oppW: ptr BlasWork;
+                       envs: ptr UncheckedArray[DuelEnv]; oppMeans: ptr UncheckedArray[float32]) =
+  var mapIdx = default(array[NumEnvs, int])
+  var cnt = 0
+  for e in 0 ..< NumEnvs:
+    if envs[e].oppKind == okLeague and envs[e].leagueSlot == slot:
+      for j in 0 ..< O: oppW.x[cnt * O + j] = oppObs.x[e * O + j]
+      mapIdx[cnt] = e
+      cnt += 1
+  if cnt == 0: return
+  blasForwardChunk(addr lg.slots[slot], oppW, cnt)
+  for i in 0 ..< cnt:
+    let e = mapIdx[i]
+    for k in 0 ..< A: oppMeans[e * A + k] = oppW.mean[i * A + k]
+
 proc stepRolloutEnv(e: int; base: int; par: ptr DuelParams; buf: ptr DuelBatch;
                     egoW, oppW: ptr BlasWork; envs: ptr UncheckedArray[DuelEnv];
                     stds: array[A, float32]; soloPol: PpoPolicy; hasSelfOpp: bool) =
@@ -501,6 +636,28 @@ proc stepRolloutEnv(e: int; base: int; par: ptr DuelParams; buf: ptr DuelBatch;
     let nextSlot = if (e mod 5) < 3: 0 else: 1
     resetDuelEnv(envs[e], envs[e].seed + 131'i32, nextSlot, hasSelfOpp and (e and 1) == 0)
 
+proc stepLeagueRolloutEnv(e: int; base: int; par: ptr DuelParams; buf: ptr DuelBatch;
+                          egoW: ptr BlasWork; oppMeans: ptr UncheckedArray[float32];
+                          envs: ptr UncheckedArray[DuelEnv]; stds: array[A, float32];
+                          soloPol: PpoPolicy; lgCount: int; cfg: TrainCfg) =
+  let idx = base + e
+  var act, oppAct = default(array[A, float32])
+  var lp = 0.0'f32
+  for k in 0 ..< A:
+    let z = randNorm(envs[e].rng)
+    act[k] = egoW.mean[e * A + k] + stds[k] * z
+    oppAct[k] = oppMeans[e * A + k]
+    lp += -0.5'f32 * z * z - par.p[OffALogStd + k] - HalfLog2Pi
+    buf.act[idx * A + k] = act[k]
+  buf.logp[idx] = lp; buf.val[idx] = egoW.val[e]
+  let sr = stepOneEnv(envs[e], act, oppAct, soloPol, cfg.hitBonusScale, cfg.selfDmgPen)
+  buf.rew[idx] = sr.rew
+  buf.done[idx] = if sr.done: 1'u8 else: 0'u8
+  if sr.done:
+    let nextSlot = if (e mod 5) < 3: 0 else: 1
+    let asg = assignLeagueOpp(e, lgCount, envs[e].drRng)
+    resetDuelEnvLeague(envs[e], envs[e].seed + 131'i32, nextSlot, asg.kind, asg.slot, cfg.useDrSoil)
+
 proc collectRollout*(par, oppPar: ptr DuelParams; buf: ptr DuelBatch;
                      egoW, oppW: ptr BlasWork; envs: ptr UncheckedArray[DuelEnv];
                      soloPol: PpoPolicy; hasSelfOpp: bool) =
@@ -514,6 +671,24 @@ proc collectRollout*(par, oppPar: ptr DuelParams; buf: ptr DuelBatch;
     if hasSelfOpp: blasForwardChunk(oppPar, oppW, NumEnvs)
     for e in `||<`(0, NumEnvs, workload = CpuBound):
       stepRolloutEnv(e, base, par, buf, egoW, oppW, envs, stds, soloPol, hasSelfOpp)
+
+proc collectLeagueRollout*(par: ptr DuelParams; lg: ptr OppLeague; buf: ptr DuelBatch;
+                           egoW, oppObsW, oppTmpW: ptr BlasWork;
+                           envs: ptr UncheckedArray[DuelEnv];
+                           soloPol: PpoPolicy; cfg: TrainCfg) =
+  var stds = default(array[A, float32])
+  for k in 0 ..< A: stds[k] = float32(exp(float64(par.p[OffALogStd + k])))
+  var oppMeans = default(array[NumEnvs * A, float32])
+  let oppMeansPtr = cast[ptr UncheckedArray[float32]](addr oppMeans[0])
+  for e in 0 ..< NumEnvs: envs[e].telem = default(RewardTelemetry)
+  for step in 0 ..< RolloutSteps:
+    let base = step * NumEnvs
+    fillStepObs(buf, egoW, oppObsW, envs, base)
+    blasForwardChunk(par, egoW, NumEnvs)
+    for slot in 0 ..< lg.count:
+      forwardLeagueSlot(lg, slot, oppObsW, oppTmpW, envs, oppMeansPtr)
+    for e in `||<`(0, NumEnvs, workload = CpuBound):
+      stepLeagueRolloutEnv(e, base, par, buf, egoW, oppMeansPtr, envs, stds, soloPol, lg.count, cfg)
 
 proc computeGae*(par: ptr DuelParams; buf: ptr DuelBatch;
                  egoW: ptr BlasWork; envs: ptr UncheckedArray[DuelEnv]) =
@@ -973,9 +1148,9 @@ proc pickRvEvalInput(rvPol: PpoPolicy; bot: ScriptedBotPolicy; w: ClientWorld;
 proc evalSingleMatch(egoPol, rvPol: PpoPolicy; bot: ScriptedBotPolicy;
                      w, prev: var ClientWorld; q: var AudioQueue;
                      ego: int; terrainSeed: int32; rvFireMode: int;
-                     st: var EvalStats): int =
+                     sp: SoilParams; st: var EvalStats): int =
   let rv = 1 - ego
-  initClientWorld(w, terrainSeed); copyWorld(prev, w); q.len = 0
+  initClientWorld(w, terrainSeed); w.soilParams = sp; copyWorld(prev, w); q.len = 0
   for _ in 0 ..< 2400:
     let inpEgo = decideDuelInput(egoPol, bot, w, ego)
     let inpRv = pickRvEvalInput(rvPol, bot, w, rv, rvFireMode)
@@ -998,7 +1173,9 @@ proc evalSingleMatch(egoPol, rvPol: PpoPolicy; bot: ScriptedBotPolicy;
   st.draws += 1; 0
 
 proc evalDuelDetailed*(egoPol, rvPol: PpoPolicy; bot: ScriptedBotPolicy;
-                       seeds: int; rvFireMode: int = 0): EvalStats =
+                       seeds: int; rvFireMode: int = 0;
+                       sp: SoilParams = DefaultSoilParams;
+                       seedOffset: int = 0): EvalStats =
   result = default(EvalStats)
   result.matches = seeds
   let w = cast[ptr ClientWorld](alloc0(sizeof(ClientWorld)))
@@ -1006,8 +1183,8 @@ proc evalDuelDetailed*(egoPol, rvPol: PpoPolicy; bot: ScriptedBotPolicy;
   var q = default(AudioQueue)
   var pairWins = 0
   for s in 0 ..< seeds:
-    let ps = pairedEvalSeed(s)
-    let won = evalSingleMatch(egoPol, rvPol, bot, w[], prev[], q, ps.ego, ps.terrainSeed, rvFireMode, result)
+    let ps = pairedEvalSeed(s + seedOffset)
+    let won = evalSingleMatch(egoPol, rvPol, bot, w[], prev[], q, ps.ego, ps.terrainSeed, rvFireMode, sp, result)
     if won != 0:
       result.wins += 1
       if ps.ego == 0: result.p0Wins += 1 else: result.p1Wins += 1
@@ -1107,6 +1284,37 @@ proc hasCliFlag(flag: string): bool =
     if paramStr(i) == flag: return true
   false
 
+proc cliArgVal(prefix, fallback: string): string =
+  for i in 1 .. paramCount():
+    let s = paramStr(i)
+    if s.startsWith(prefix):
+      return s[prefix.len ..< s.len]
+  fallback
+
+proc parseTrainCfgCli(): TrainCfg =
+  result = defaultTrainCfg()
+  result.outPath = cliArgVal("--out:", result.outPath)
+  result.initFromPath = cliArgVal("--init-from:", "")
+  try:
+    let uStr = cliArgVal("--updates:", "")
+    if uStr.len > 0: result.maxUpdates = parseInt(uStr)
+    let wStr = cliArgVal("--warmup:", "")
+    if wStr.len > 0: result.warmupUpdates = parseInt(wStr)
+    let lStr = cliArgVal("--lr-scale:", "")
+    if lStr.len > 0: result.lrScale = float32(parseFloat(lStr))
+    let fStr = cliArgVal("--fire-bias:", "")
+    if fStr.len > 0: result.initFireBias = float32(parseFloat(fStr))
+    let hStr = cliArgVal("--hit-bonus:", "")
+    if hStr.len > 0: result.hitBonusScale = float32(parseFloat(hStr))
+    let sStr = cliArgVal("--self-pen:", "")
+    if sStr.len > 0: result.selfDmgPen = float32(parseFloat(sStr))
+  except ErrorCode:
+    echo "ERROR: invalid numeric CLI flag for train_selfplay"
+    quit(1)
+  if hasCliFlag("--no-dr-soil"): result.useDrSoil = false
+  if hasCliFlag("--no-league"): result.useLeague = false
+  if hasCliFlag("--no-strict"): result.strictGate = false
+
 proc printRolloutTelemetry*(upd, oppVer, oppUpds: int; t: RewardTelemetry) =
   let invN = if t.steps > 0: 1.0 / float64(t.steps) else: 0.0
   echo "  [telem upd=", upd, "] steps=", t.steps, " eps=", t.episodes,
@@ -1120,6 +1328,34 @@ proc printRolloutTelemetry*(upd, oppVer, oppUpds: int; t: RewardTelemetry) =
        " stall=", t.termStall, " time=", t.termTimeLimit,
        ") | opp(ver=", oppVer, " upds=", oppUpds, " envsSolo=", t.envVsSolo,
        " envsSelf=", t.envVsSelf, " soloSteps=", t.vsSoloSteps, " selfSteps=", t.vsSelfSteps, ")"
+
+proc evalLeagueCheckpoint(pol, soloPol: PpoPolicy; bot: ScriptedBotPolicy): tuple[score, defWin, defClr, fireWin, fireClr, balWin, balClr: int; gateOk: bool] =
+  const Seeds = 24
+  const HeldOutOff = 500
+  let sDef = evalDuelDetailed(pol, soloPol, bot, Seeds, 0, DefaultSoilParams, HeldOutOff)
+  let sFire = evalDuelDetailed(pol, soloPol, bot, Seeds, 1, DefaultSoilParams, HeldOutOff)
+  let sBal = evalDuelDetailed(pol, soloPol, bot, Seeds, 1, BalancedSoilParams, HeldOutOff)
+  let sBalNf = evalDuelDetailed(pol, soloPol, bot, Seeds, 0, BalancedSoilParams, HeldOutOff)
+  let dw = (sDef.wins * 100) div Seeds; let dc = (sDef.egoClears * 100) div Seeds
+  let fw = (sFire.wins * 100) div Seeds; let fc = (sFire.egoClears * 100) div Seeds
+  let bw = (sBal.wins * 100) div Seeds; let bc = (sBal.egoClears * 100) div Seeds
+  let bnw = (sBalNf.wins * 100) div Seeds; let bnc = (sBalNf.egoClears * 100) div Seeds
+  let gateOk = dw >= 65 and dc >= 30 and sDef.egoShots >= 20 and sBal.egoShots >= 20
+  let fireBonus = if sDef.egoShots >= 20 and sBal.egoShots >= 20: 400 else: 0
+  let gateBonus = if gateOk: 2000 else: 0
+  let sc = gateBonus + fireBonus + dw * 2 + dc * 2 + fw * 2 + fc * 2 + bw * 2 + bc * 2 + bnw + bnc
+  echo "  [HELD-OUT] defNF=", dw, "%/", dc, "% (sh=", sDef.egoShots, ") | defFire=", fw, "%/", fc,
+       "% (self=", sFire.egoSelfHits, "/", sFire.egoShots, ") | balNF=", bnw, "%/", bnc,
+       "% | balFire=", bw, "%/", bc, "% (self=", sBal.egoSelfHits, "/", sBal.egoShots,
+       ") | gate=", gateOk, " score=", sc
+  (sc, dw, dc, fw, fc, bw, bc, gateOk)
+
+proc activateLeagueEnvs(envs: ptr UncheckedArray[DuelEnv]; lgCount: int) =
+  for e in 0 ..< NumEnvs:
+    if (e and 7) >= 5 and lgCount > 0:
+      envs[e].oppKind = okLeague
+      envs[e].vsSelf = true
+      envs[e].leagueSlot = e mod lgCount
 
 proc runTrainingLoop*(par, bestPar, oppPar, grad, m1, m2: ptr DuelParams;
                       buf: ptr DuelBatch; wWorks: ptr UncheckedArray[BlasWork];
@@ -1135,7 +1371,7 @@ proc runTrainingLoop*(par, bestPar, oppPar, grad, m1, m2: ptr DuelParams;
     collectRollout(par, oppPar, buf, addr wWorks[0], addr wWorks[1], envs, soloPol, hasSelfOpp)
     computeGae(par, buf, addr wWorks[0], envs)
     let criticOnly = upd <= CriticWarmup
-    let lr = BaseLr * float32(1.0 - 0.80 * float64(upd) / float64(PpoUpdates))
+    let lr = BaseLr * float32(1.0 - 0.80 * float64(upd) / float64(maxUpdates))
     for _ in 0 ..< PpoEpochs:
       shufflePerm(perm, rng)
       for mb in 0 ..< NumMinibatches:
@@ -1152,6 +1388,44 @@ proc runTrainingLoop*(par, bestPar, oppPar, grad, m1, m2: ptr DuelParams;
         hasSelfOpp = true; oppPar[] = bestPar[]; oppVer = upd; oppUpds += 1
   echo "Training complete in ", float64(getMonoTime().ticks - t0) / 1e9,
        " s (", maxUpdates * BatchSize, " competitive 2-tank steps)"
+
+proc runLeagueTrainingLoop*(par, bestPar, grad, m1, m2: ptr DuelParams;
+                            lg: ptr OppLeague; buf: ptr DuelBatch;
+                            wWorks: ptr UncheckedArray[BlasWork];
+                            wGrads: ptr UncheckedArray[DuelParams];
+                            envs: ptr UncheckedArray[DuelEnv];
+                            soloPol: PpoPolicy; bot: ScriptedBotPolicy;
+                            rng: var uint64; cfg: TrainCfg; logEvery: int = 15) =
+  let t0 = getMonoTime().ticks
+  var actorT = 0; var criticT = 0
+  let initCk = evalLeagueCheckpoint(paramsToPolicy(par), soloPol, bot)
+  var bestScore = initCk.score
+  var oppVer = 0; var oppUpds = lg.count
+  var perm = newSeq[int](BatchSize)
+  for i in 0 ..< BatchSize: perm[i] = i
+  for upd in 1 .. cfg.maxUpdates:
+    collectLeagueRollout(par, lg, buf, addr wWorks[0], addr wWorks[1], addr wWorks[2], envs, soloPol, cfg)
+    computeGae(par, buf, addr wWorks[0], envs)
+    let criticOnly = upd <= cfg.warmupUpdates
+    let lr = BaseLr * cfg.lrScale * float32(1.0 - 0.85 * float64(upd) / float64(cfg.maxUpdates))
+    for _ in 0 ..< PpoEpochs:
+      shufflePerm(perm, rng)
+      for mb in 0 ..< NumMinibatches:
+        ppoMinibatchStep(par, grad, m1, m2, buf, wWorks, wGrads, perm, mb * MbSize, lr, actorT, criticT, criticOnly)
+    if upd mod logEvery == 0 or upd == cfg.maxUpdates:
+      let telem = reduceRolloutTelemetry(envs, NumEnvs)
+      echo "--- League Update ", upd, "/", cfg.maxUpdates, " (lr=", lr, ", league=", lg.count, "/", LeagueSlots, ") ---"
+      printRolloutTelemetry(upd, oppVer, oppUpds, telem)
+      let ck = evalLeagueCheckpoint(paramsToPolicy(par), soloPol, bot)
+      if ck.score >= bestScore:
+        bestScore = ck.score; bestPar[] = par[]
+        if upd >= 15 and (ck.gateOk or ck.defWin >= 55):
+          let wasEmpty = lg.count == 0
+          pushLeagueSnapshot(lg, bestPar)
+          oppVer = upd; oppUpds += 1
+          if wasEmpty: activateLeagueEnvs(envs, lg.count)
+  echo "League training complete in ", float64(getMonoTime().ticks - t0) / 1e9,
+       " s (", cfg.maxUpdates * BatchSize, " competitive 2-tank steps, bestScore=", bestScore, ")"
 
 proc printEvalSummary(label: string; st: EvalStats) =
   let pct = (st.wins * 100) div st.matches
@@ -1236,19 +1510,35 @@ proc runRolloutDiagProbe(soloPol, duelPol: PpoPolicy; bot: ScriptedBotPolicy) =
   dealloc(envs); dealloc(w1); dealloc(w0); dealloc(buf); dealloc(oppPar); dealloc(par)
   runTrainedRolloutProbe(soloPol, duelPol)
 
+proc runBenchmarkSuite*(soloPol, duelPol: PpoPolicy; bot: ScriptedBotPolicy;
+                        basePol: PpoPolicy; seeds: int = 100) =
+  printEvalSummary("DEF_VS_SOLO_NOFIRE", evalDuelDetailed(duelPol, soloPol, bot, seeds, 0, DefaultSoilParams))
+  printEvalSummary("DEF_MIRROR_DUEL", evalDuelDetailed(duelPol, duelPol, bot, seeds, 0, DefaultSoilParams))
+  printEvalSummary("DEF_VS_SOLO_FIRE", evalDuelDetailed(duelPol, soloPol, bot, seeds, 1, DefaultSoilParams))
+  printEvalSummary("DEF_VS_BOT_FIRE", evalDuelDetailed(duelPol, soloPol, bot, seeds, 2, DefaultSoilParams))
+  printEvalSummary("BAL_VS_SOLO_NOFIRE", evalDuelDetailed(duelPol, soloPol, bot, seeds, 0, BalancedSoilParams))
+  printEvalSummary("BAL_MIRROR_DUEL", evalDuelDetailed(duelPol, duelPol, bot, seeds, 0, BalancedSoilParams))
+  printEvalSummary("BAL_VS_SOLO_FIRE", evalDuelDetailed(duelPol, soloPol, bot, seeds, 1, BalancedSoilParams))
+  if basePol.loaded and basePol.isDuel:
+    printEvalSummary("DEF_VS_SHIPPED_BASE", evalDuelDetailed(duelPol, basePol, bot, seeds, 0, DefaultSoilParams))
+    printEvalSummary("BAL_VS_SHIPPED_BASE", evalDuelDetailed(duelPol, basePol, bot, seeds, 0, BalancedSoilParams))
+
 proc runDiagReport*(soloPol, duelPol: PpoPolicy; bot: ScriptedBotPolicy) =
   printEvalSummary("BASE_VS_SOLO_NOFIRE", evalDuelDetailed(duelPol, soloPol, bot, 100, 0))
   printEvalSummary("SYMMETRY_MIRROR_DUEL", evalDuelDetailed(duelPol, duelPol, bot, 100, 0))
   printEvalSummary("VS_SOLO_SCRIPTED_FIRE", evalDuelDetailed(duelPol, soloPol, bot, 100, 1))
   printEvalSummary("VS_BOT_SCRIPTED_FIRE", evalDuelDetailed(duelPol, soloPol, bot, 100, 2))
+  printEvalSummary("BAL_VS_SOLO_NOFIRE", evalDuelDetailed(duelPol, soloPol, bot, 100, 0, BalancedSoilParams))
+  printEvalSummary("BAL_MIRROR_DUEL", evalDuelDetailed(duelPol, duelPol, bot, 100, 0, BalancedSoilParams))
+  printEvalSummary("BAL_VS_SOLO_FIRE", evalDuelDetailed(duelPol, soloPol, bot, 100, 1, BalancedSoilParams))
   printShellSummary("MIRROR_DUEL", probeShellObsMatches(duelPol, duelPol, bot, 100, 0))
   printShellSummary("VS_SOLO_FIRE", probeShellObsMatches(duelPol, soloPol, bot, 100, 1))
   runRolloutDiagProbe(soloPol, duelPol, bot)
 
-proc runEvalOnlyCli(soloPol: PpoPolicy; bot: ScriptedBotPolicy) =
-  let duelPol = loadPpoPolicy("assets/ppo_weights_h256_duel.bin")
+proc runEvalOnlyCli(soloPol: PpoPolicy; bot: ScriptedBotPolicy; weightsPath: string) =
+  let duelPol = loadPpoPolicy(weightsPath)
   if not duelPol.loaded or not duelPol.isDuel:
-    echo "ERROR: failed to load assets/ppo_weights_h256_duel.bin"
+    echo "ERROR: failed to load ", weightsPath
     quit(1)
   let par = cast[ptr DuelParams](alloc0(sizeof(DuelParams)))
   let work = cast[ptr BlasWork](alloc0(sizeof(BlasWork)))
@@ -1257,10 +1547,11 @@ proc runEvalOnlyCli(soloPol: PpoPolicy; bot: ScriptedBotPolicy) =
   discard evalHeadToHead(duelPol, soloPol, bot, 100, true)
   dealloc(work); dealloc(par)
 
-proc runFullTrainCli(soloPol: PpoPolicy; bot: ScriptedBotPolicy) =
+proc runFullTrainCli(soloPol: PpoPolicy; bot: ScriptedBotPolicy; cfg: TrainCfg) =
   let par = cast[ptr DuelParams](alloc0(sizeof(DuelParams)))
   let bestPar = cast[ptr DuelParams](alloc0(sizeof(DuelParams)))
   let oppPar = cast[ptr DuelParams](alloc0(sizeof(DuelParams)))
+  let lg = cast[ptr OppLeague](alloc0(sizeof(OppLeague)))
   let grad = cast[ptr DuelParams](alloc0(sizeof(DuelParams)))
   let m1 = cast[ptr DuelParams](alloc0(sizeof(DuelParams)))
   let m2 = cast[ptr DuelParams](alloc0(sizeof(DuelParams)))
@@ -1270,23 +1561,44 @@ proc runFullTrainCli(soloPol: PpoPolicy; bot: ScriptedBotPolicy) =
   let envs = cast[ptr UncheckedArray[DuelEnv]](alloc0(sizeof(DuelEnv) * NumEnvs))
   var rng = 0x5E1F91A7'u64
   initDuelParams(par, soloPol, rng)
+  if cfg.initFromPath.len > 0:
+    let warmPol = loadPpoPolicy(cfg.initFromPath)
+    if not warmPol.loaded or not warmPol.isDuel or warmPol.weights.len < ActorParams:
+      echo "ERROR: failed to load warm-start duel policy: ", cfg.initFromPath
+      quit(1)
+    for i in 0 ..< ActorParams: par.p[i] = warmPol.weights[i]
+    par.p[OffALogStd + 0] = -1.10'f32; par.p[OffALogStd + 1] = -1.10'f32
+    par.p[OffALogStd + 2] = -0.75'f32; par.p[OffALogStd + 3] = -0.75'f32
+    pushLeagueSnapshot(lg, par)
+    echo "Warm-started actor & seeded league[0] from ", cfg.initFromPath
+  elif cfg.useLeague:
+    par.p[OffAB3 + 3] = cfg.initFireBias
   verifyScalarBlasParity(par, addr wWorks[0])
   bestPar[] = par[]; oppPar[] = par[]
   for e in 0 ..< NumEnvs:
     envs[e].rng = rng xor (uint64(e + 1) * 0x9E3779B97F4A7C15'u64)
-    resetDuelEnv(envs[e], int32(e * 31 + 1), (if (e mod 5) < 3: 0 else: 1), false)
-  runTrainingLoop(par, bestPar, oppPar, grad, m1, m2, buf, wWorks, wGrads, envs, soloPol, bot, rng)
-  let saved = savePpo2Weights("assets/ppo_weights_h256_duel.bin", bestPar)
+    envs[e].drRng = 0xA5A5F00D12345678'u64 xor (uint64(e + 17) * 0xBF58476D1CE4E5B9'u64)
+    let nextSlot = if (e mod 5) < 3: 0 else: 1
+    if cfg.useLeague:
+      let asg = assignLeagueOpp(e, lg.count, envs[e].drRng)
+      resetDuelEnvLeague(envs[e], int32(e * 31 + 1), nextSlot, asg.kind, asg.slot, cfg.useDrSoil)
+    else:
+      resetDuelEnv(envs[e], int32(e * 31 + 1), nextSlot, false)
+  if cfg.useLeague:
+    runLeagueTrainingLoop(par, bestPar, grad, m1, m2, lg, buf, wWorks, wGrads, envs, soloPol, bot, rng, cfg)
+  else:
+    runTrainingLoop(par, bestPar, oppPar, grad, m1, m2, buf, wWorks, wGrads, envs, soloPol, bot, rng, cfg.maxUpdates)
+  let saved = savePpo2Weights(cfg.outPath, bestPar)
   dealloc(envs); dealloc(wGrads); dealloc(wWorks); dealloc(buf)
-  dealloc(m2); dealloc(m1); dealloc(grad); dealloc(oppPar); dealloc(bestPar); dealloc(par)
+  dealloc(m2); dealloc(m1); dealloc(grad); dealloc(lg); dealloc(oppPar); dealloc(bestPar); dealloc(par)
   if not saved:
     echo "ERROR: aborting before reload/eval because checkpoint save failed"
     quit(1)
-  let duelPol = loadPpoPolicy("assets/ppo_weights_h256_duel.bin")
+  let duelPol = loadPpoPolicy(cfg.outPath)
   if not duelPol.loaded or not duelPol.isDuel:
-    echo "ERROR: failed to reload saved assets/ppo_weights_h256_duel.bin"
+    echo "ERROR: failed to reload saved ", cfg.outPath
     quit(1)
-  discard evalHeadToHead(duelPol, soloPol, bot, 100, true)
+  discard evalHeadToHead(duelPol, soloPol, bot, 100, cfg.strictGate)
 
 proc main() =
   openblas_set_num_threads(1'i32)
@@ -1294,15 +1606,23 @@ proc main() =
   let bot = initScriptedBot()
   if hasCliFlag("--grad-check"):
     runGradCheckCli(soloPol); return
-  if hasCliFlag("--diag-report"):
-    let duelPol = loadPpoPolicy("assets/ppo_weights_h256_duel.bin")
+  let benchPath = cliArgVal("--bench-file:", "")
+  if benchPath.len > 0:
+    let duelPol = loadPpoPolicy(benchPath)
     if not duelPol.loaded or not duelPol.isDuel:
-      echo "ERROR: failed to load assets/ppo_weights_h256_duel.bin"
-      quit(1)
+      echo "ERROR: failed to load ", benchPath; quit(1)
+    let basePol = loadPpoPolicy("assets/ppo_weights_h256_duel.bin")
+    runBenchmarkSuite(soloPol, duelPol, bot, basePol, 100); return
+  if hasCliFlag("--diag-report"):
+    let p = cliArgVal("--eval-file:", "assets/ppo_weights_h256_duel.bin")
+    let duelPol = loadPpoPolicy(p)
+    if not duelPol.loaded or not duelPol.isDuel:
+      echo "ERROR: failed to load ", p; quit(1)
     runDiagReport(soloPol, duelPol, bot); return
   if hasCliFlag("--eval-only"):
-    runEvalOnlyCli(soloPol, bot); return
-  runFullTrainCli(soloPol, bot)
+    let p = cliArgVal("--eval-file:", "assets/ppo_weights_h256_duel.bin")
+    runEvalOnlyCli(soloPol, bot, p); return
+  runFullTrainCli(soloPol, bot, parseTrainCfgCli())
 
 when isMainModule:
   main()

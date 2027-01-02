@@ -1360,11 +1360,7 @@ proc soilPresetByName*(name: string; sp: var SoilParams): bool =
   of "default":
     sp = DefaultSoilParams
   of "balanced":
-    sp = SoilParams(
-      sinkageRate: 0.016'f32, bermRatio: 0.16'f32, thixotropy: 0.16'f32,
-      mudDragScale: 0.68'f32, bellyDragScale: 0.55'f32,
-      craterRadius: 3.0'f32, craterDepth: 0.60'f32
-    )
+    sp = BalancedSoilParams
   of "firm":
     sp = SoilParams(
       sinkageRate: 0.010'f32, bermRatio: 0.12'f32, thixotropy: 0.10'f32,

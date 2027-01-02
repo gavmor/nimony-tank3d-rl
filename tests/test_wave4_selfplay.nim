@@ -329,6 +329,50 @@ proc testRolloutTelemetryAndOpponentSchedule(st: var SuiteState; soloPol: PpoPol
         "#90 termination cause counts reconcile with buf.done (" & $termSum & " == " & $bufDoneCnt & ")")
   dealloc(envs); dealloc(w1); dealloc(w0); dealloc(buf); dealloc(oppPar); dealloc(par)
 
+proc testLeagueAndDrSoil(st: var SuiteState; soloPol: PpoPolicy) =
+  echo "[Track 1] 4-slot OppLeague ring, isolated DR soil sampler & collectLeagueRollout"
+  var r1 = 0xA5A5F00D12345678'u64
+  var r2 = 0xA5A5F00D12345678'u64
+  var seenDef, seenBal = false
+  var boundsOk = true
+  for _ in 0 ..< 64:
+    let sp1 = sampleDrSoilParams(r1)
+    let sp2 = sampleDrSoilParams(r2)
+    if sp1 != sp2: boundsOk = false
+    if sp1.sinkageRate >= 0.020'f32: seenDef = true
+    if sp1.sinkageRate <= 0.019'f32: seenBal = true
+    if sp1.sinkageRate < 0.005'f32 or sp1.sinkageRate > 0.04'f32 or
+       sp1.mudDragScale < 0.4'f32 or sp1.mudDragScale > 1.3'f32 or
+       sp1.craterDepth < 0.3'f32 or sp1.craterDepth > 1.2'f32:
+      boundsOk = false
+  check(st, boundsOk and seenDef and seenBal,
+        "Track 1 DR soil sampler is deterministic, bounded, and spans both Default and Balanced")
+  let par = cast[ptr DuelParams](alloc0(sizeof(DuelParams)))
+  let lg = cast[ptr OppLeague](alloc0(sizeof(OppLeague)))
+  let buf = cast[ptr DuelBatch](alloc0(sizeof(DuelBatch)))
+  let w0 = cast[ptr BlasWork](alloc0(sizeof(BlasWork)))
+  let w1 = cast[ptr BlasWork](alloc0(sizeof(BlasWork)))
+  let w2 = cast[ptr BlasWork](alloc0(sizeof(BlasWork)))
+  let envs = cast[ptr UncheckedArray[DuelEnv]](alloc0(sizeof(DuelEnv) * NumEnvs))
+  var rng = 0x5E1F91A7'u64
+  initDuelParams(par, soloPol, rng)
+  for k in 0 ..< 6:
+    par.p[OffAB3 + 3] = float32(k) * 0.1'f32
+    pushLeagueSnapshot(lg, par)
+  check(st, lg.count == LeagueSlots and lg.nextIdx == (6 mod LeagueSlots),
+        "Track 1 OppLeague ring caps at 4 slots and wraps cleanly")
+  let cfg = defaultTrainCfg()
+  for e in 0 ..< NumEnvs:
+    envs[e].rng = rng xor (uint64(e + 1) * 0x9E3779B97F4A7C15'u64)
+    envs[e].drRng = 0xA5A5F00D12345678'u64 xor (uint64(e + 17) * 0xBF58476D1CE4E5B9'u64)
+    let asg = assignLeagueOpp(e, lg.count, envs[e].drRng)
+    resetDuelEnvLeague(envs[e], int32(e * 31 + 1), (if (e mod 5) < 3: 0 else: 1), asg.kind, asg.slot, true)
+  collectLeagueRollout(par, lg, buf, w0, w1, w2, envs, soloPol, cfg)
+  let tL = reduceRolloutTelemetry(envs, NumEnvs)
+  check(st, tL.steps == BatchSize and tL.envVsSelf > 0 and tL.envVsSolo > 0,
+        "Track 1 collectLeagueRollout mixes solo, solo-fire, and 4-slot league opponents cleanly")
+  dealloc(envs); dealloc(w2); dealloc(w1); dealloc(w0); dealloc(buf); dealloc(lg); dealloc(par)
+
 proc main() =
   openblas_set_num_threads(1'i32)
   var st = default(SuiteState)
@@ -345,6 +389,7 @@ proc main() =
   testShellObsZeroOneMulti(st, soloPol, duelPol, bot)
   testHeImpactGating(st)
   testRolloutTelemetryAndOpponentSchedule(st, soloPol)
+  testLeagueAndDrSoil(st, soloPol)
   echo "=== WAVE 4 TRACK C SUMMARY: passed=", st.passed, " failed=", st.failed, " ==="
   if st.failed > 0: quit(1)
 

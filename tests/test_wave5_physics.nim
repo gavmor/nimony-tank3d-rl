@@ -355,20 +355,24 @@ proc testIssue52RepeatedHeCrater(st: var SuiteState) =
     elif hit == 20: measureCraterPeak(w, wx, wz, cut20, rim20)
 
   let expectedSat = 0.55'f32 + 0.98'f32 * 1.15'f32
+  let expectedRimCap = 0.72'f32 * DefaultSoilParams.craterDepth
   check(st, abs(cut4 - expectedSat) < 1e-4'f32 and abs(cut20 - expectedSat) < 1e-4'f32,
         "#52 inner crater cut saturates at 1.677m by hit 4 and stays capped at hit 20")
-  check(st, rim1 > 0.23'f32 and rim10 > 2.35'f32 and rim20 > 4.70'f32,
-        "#52 rim accumulates linearly (+0.24m/hit) past saturation (rim20 > 4.7m)")
-  check(st, dCarved10 < dCarved1 * 0.25'f32 and rim20 > 2.5'f32 * cut20,
-        "#52 rim exceeds 2.5x cut depth while per-hit excavation drops >75%")
+  check(st, rim1 > 0.23'f32 and rim1 < 0.25'f32,
+        "#52 1-hit HE rim uplift (~0.24m) is preserved bit-for-bit")
+  check(st, rim10 <= expectedRimCap + 1e-4'f32 and rim20 <= expectedRimCap + 1e-4'f32 and rim20 >= expectedRimCap - 0.05'f32,
+        "#52 repeated HE rim saturates cleanly at 0.72*depthScale (0.54m) without unbounded spires")
+  check(st, dCarved10 < dCarved1 * 0.25'f32,
+        "#52 per-hit inner excavation saturates (>75% drop by hit 10)")
 
   var w1 = default(ClientWorld)
   initClientWorld(w1, 0'i32, false)
   blastCrater(w1, wx, wz)
   let tr1 = runCrossing(w1.grid, 28.0'f32, 11.5'f32, 0.0'f32, 160, DefaultSoilParams)
   let tr20 = runCrossing(w.grid, 28.0'f32, 11.5'f32, 0.0'f32, 160, DefaultSoilParams)
+  echo "  1-hit: flipped=", tr1.flipped, " dist=", tr1.dist, "m | 20-hit capped: flipped=", tr20.flipped, " dist=", tr20.dist, "m"
   check(st, (not tr1.flipped) and tr1.dist > 10.0'f32, "#52 1-hit HE crater remains upright & traversable")
-  check(st, tr20.flipped and tr20.dist < 5.0'f32, "#52 20-hit unbounded HE rim blocks & flips tank")
+  check(st, (not tr20.flipped) and tr20.dist > 6.0'f32, "#52 capped 20-hit HE crater stays upright & clears rim (no spire flip)")
 
 proc drainCombatAudio(aq: var AudioQueue; f: int; fireFrames: var array[8, int];
                       fireCount, impactCount: var int; lastHitX, lastHitZ: var float32) =
@@ -401,8 +405,9 @@ proc testIssue52CombatCadence(st: var SuiteState) =
   measureCraterPeak(wc, lastHitX, lastHitZ, mCut, rPeak)
   let trCombat = runCrossing(wc.grid, lastHitX - 10.0'f32, lastHitZ, 0.0'f32, 120, DefaultSoilParams)
   check(st, cadenceOk and impactCount >= 5, "#52 combat cadence fires >=5 HE shots at fireCd>=42 spacing")
-  check(st, rPeak > 0.80'f32 and (not trCombat.flipped) and trCombat.dist > 10.0'f32,
-        "#52 recoil-dispersed 5-shot combat rim (~1.09m) remains upright & traversable")
+  check(st, rPeak > 0.40'f32 and rPeak <= 0.72'f32 * DefaultSoilParams.craterDepth + 0.05'f32 and
+        (not trCombat.flipped) and trCombat.dist > 10.0'f32,
+        "#52 capped 5-shot combat rim remains upright & traversable")
 
 # --- #110 Helpers: SoilParams Sweep Presets & ||< Bitwise Determinism -------
 

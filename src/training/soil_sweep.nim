@@ -88,7 +88,7 @@ func makeSp(sink, berm, thixo, mudD, bellyD, cRad, cDep: float32): SoilParams {.
 proc defaultSweepPresets*(): seq[SweepPreset] =
   result = @[
     SweepPreset(name: "default",        sp: DefaultSoilParams),
-    SweepPreset(name: "balanced",       sp: makeSp(0.016'f32, 0.16'f32, 0.16'f32, 0.68'f32, 0.55'f32, 3.0'f32, 0.60'f32)),
+    SweepPreset(name: "balanced",       sp: BalancedSoilParams),
     SweepPreset(name: "firm",           sp: makeSp(0.010'f32, 0.12'f32, 0.10'f32, 0.72'f32, 0.60'f32, 2.9'f32, 0.55'f32)),
     SweepPreset(name: "deep-mud",       sp: makeSp(0.030'f32, 0.22'f32, 0.26'f32, 1.15'f32, 1.15'f32, 3.4'f32, 0.90'f32)),
     SweepPreset(name: "sink-low",       sp: makeSp(0.012'f32, 0.18'f32, 0.22'f32, 1.00'f32, 1.00'f32, 3.2'f32, 0.75'f32)),

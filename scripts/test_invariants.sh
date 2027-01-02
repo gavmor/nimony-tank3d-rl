@@ -283,6 +283,32 @@ main()
 EOF
 expect_compile_error "move_only_gamepad" "'=dup' is not available for type <GamepadHandle>" "$TMP_DIR/t8_gamepad_copy.nim"
 
+# 8b. staticContracts negative proof: out-of-bounds cellIdx rejected at compile time
+cat << 'EOF' > "$TMP_DIR/t8b_static_contract_oob.nim"
+{.feature: "staticContracts".}
+import game/sim/tank3d_core
+proc main() =
+  discard cellIdx(GridW, 0)
+main()
+EOF
+expect_compile_error "static_contracts_cellidx" "contract violated" "$TMP_DIR/t8b_static_contract_oob.nim"
+
+# 8c. Compiler-enforced func (.noSideEffect) positive proof on leaf sim step
+cat << 'EOF' > "$TMP_DIR/t8c_func_sim_purity.nim"
+{.feature: "staticContracts".}
+import game/sim/tank3d_core, game/sim/client_sim
+func pureStepCheck(w: var ClientWorld; q: var AudioQueue) =
+  let inp = packInput(0.5'f32, 0.5'f32, Radians(0.0'f32), true, false, false)
+  stepClientWorld(w, inp, inp, q, false)
+proc main() =
+  var w = default(ClientWorld)
+  var q = default(AudioQueue)
+  initClientWorld(w, 0'i32)
+  pureStepCheck(w, q)
+main()
+EOF
+expect_compile_ok "func_sim_purity" "$TMP_DIR/t8c_func_sim_purity.nim"
+
 # 9. One-way module architecture DAG enforcement (`src/engine/` & `src/game/sim/`)
 "$PYTHON_BIN" - "$REPO_NIM" << 'PY'
 import re
@@ -322,4 +348,4 @@ PY
 # 10. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
 "$PYTHON_BIN" "$REPO_NIM/scripts/check_flmm.py" --repo "$REPO_NIM" --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
 
-echo "ALL 16 COMPILE-TIME INVARIANT PROOFS (14 NEGATIVE + 2 POSITIVE) + ARCH DAG + 5/5 FLMM GATE PASSED!"
+echo "ALL 18 COMPILE-TIME INVARIANT PROOFS (15 NEGATIVE + 3 POSITIVE) + ARCH DAG + 5/5 FLMM GATE PASSED!"
