@@ -2,6 +2,18 @@
 # Supports:
 #   - Legacy headerless solo Hid=48 (27,860 B) or Hid=256 (574,484 B) weights
 #   - Versioned `PPO2` competitive 2-tank duel weights (obsDim=28, actDim=4, hid=256)
+#
+# Weight-Domain Contract (#93):
+#   - Every loaded `float32` parameter in both legacy (actor + logStd + critic)
+#     and `PPO2` (actor) formats must be finite (IEEE-754 exponent bits != 0xFF).
+#   - `NaN` (quiet/signaling), `+Inf`, and `-Inf` fail closed at load time:
+#     `loadPpoPolicy` returns `loaded == false`, empty `weights`, and a clear
+#     diagnostic. Invalid policies never feed non-finite weights into `actGreedy`,
+#     `actDuelGreedy`, `decide`, or `decideDuelInput` (which falls back to
+#     `ScriptedBotPolicy`).
+#   - Finite extreme values (up to `±FLT_MAX`, subnormals, `±0.0`) are accepted
+#     unchanged with a single one-time linear scan at load time and zero per-step
+#     allocation or validation overhead.
 
 import std / [syncio, math]
 import tank3d_core, client_sim
@@ -10,6 +22,9 @@ const
   Ppo2Magic* = 0x50504F32'u32  # "PPO2"
   DuelObsDim* = ObsDim + 7     # 21 base + rival(dx,dz,vx,vz) + shell(dx,dz) + fireReady
   DuelActDim* = 4              # [leftTrack, rightTrack, aimLeadDelta, fireTrigger]
+  F32ExpMask = 0x7F800000'u32
+  F32FracMask = 0x007FFFFF'u32
+  F32SignMask = 0x80000000'u32
 
 type
   Ppo2Header* = object
@@ -42,47 +57,109 @@ proc expectedParamCount*(hid: int): int {.inline.} =
 proc expectedDuelActorParams*(obsDim, actDim, hid: int): int {.inline.} =
   hid * obsDim + hid + hid * hid + hid + actDim * hid + actDim
 
-proc loadPpo2Body(f: var File; hdr: Ppo2Header; sz: int): PpoPolicy =
+func f32Bits(x: float32): uint32 {.inline.} =
+  var v = x
+  cast[ptr uint32](addr v)[]
+
+func isFiniteWeight*(x: float32): bool {.inline.} =
+  ## Exact IEEE-754 float32 finiteness predicate (rejects NaN, +Inf, -Inf).
+  (f32Bits(x) and F32ExpMask) != F32ExpMask
+
+proc describeNonFinite(bits: uint32): string =
+  if (bits and F32FracMask) != 0'u32:
+    "NaN"
+  elif (bits and F32SignMask) != 0'u32:
+    "-Inf"
+  else:
+    "+Inf"
+
+proc validateFiniteWeights*(weights: openArray[float32]; errMsg: var string): bool =
+  ## One-time linear IEEE-754 finiteness scan over loaded weights (#93).
+  errMsg = ""
+  for i in 0 ..< weights.len:
+    let bits = f32Bits(weights[i])
+    if (bits and F32ExpMask) == F32ExpMask:
+      errMsg = "non-finite weight at index " & $i & " (" & describeNonFinite(bits) & ")"
+      return false
+  result = true
+
+proc validatePpo2Dims(hdr: Ppo2Header; errMsg: var string): bool =
+  if hdr.hid == 0'u32 or hdr.hid > 256'u32 or
+     hdr.obsDim == 0'u32 or hdr.obsDim > uint32(DuelObsDim) or
+     hdr.actDim == 0'u32 or hdr.actDim > uint32(DuelActDim):
+    errMsg = "invalid PPO2 header dimensions (obsDim=" & $hdr.obsDim &
+             ", actDim=" & $hdr.actDim & ", hid=" & $hdr.hid & ")"
+    return false
+  result = true
+
+proc fileByteSize(f: var File; sz: var int): bool =
+  try:
+    setFilePos(f, 0'i64, fspEnd)
+    sz = int(getFilePos(f))
+    setFilePos(f, 0'i64, fspSet)
+    result = true
+  except:
+    result = false
+
+proc loadPpo2Body(f: var File; hdr: Ppo2Header; sz: int; errMsg: var string): PpoPolicy =
   result = default(PpoPolicy)
+  if not validatePpo2Dims(hdr, errMsg): return
   let o = int(hdr.obsDim); let a = int(hdr.actDim); let h = int(hdr.hid)
-  if h <= 0 or h > 256 or o <= 0 or o > DuelObsDim or a <= 0 or a > DuelActDim:
-    return
   let needFloats = expectedDuelActorParams(o, a, h)
+  let needBytes = needFloats * sizeof(float32)
   let remBytes = sz - sizeof(Ppo2Header)
-  if remBytes < needFloats * sizeof(float32):
+  if remBytes < needBytes:
+    errMsg = "truncated PPO2 weights (" & $remBytes & "/" & $needBytes & " B)"
     return
   var w = newSeq[float32](needFloats)
-  if f.readBuffer(addr w[0], needFloats * sizeof(float32)) != needFloats * sizeof(float32):
-    return
-  result = PpoPolicy(hid: h, obsDim: o, actDim: a, isDuel: (a >= DuelActDim), weights: w, loaded: true)
+  if f.readBuffer(addr w[0], needBytes) != needBytes:
+    errMsg = "short read on PPO2 weights"
+  elif validateFiniteWeights(w, errMsg):
+    result = PpoPolicy(hid: h, obsDim: o, actDim: a, isDuel: (a >= DuelActDim), weights: w, loaded: true)
 
-proc loadPpoPolicy*(path: string): PpoPolicy =
+proc loadLegacyBody(f: var File; sz: int; errMsg: var string): PpoPolicy =
   result = default(PpoPolicy)
-  var f: File = default(File)
-  if not open(f, path, fmRead): return
-  var sz = 0
-  try:
-    setFilePos(f, 0'i64, fspEnd); sz = int(getFilePos(f)); setFilePos(f, 0'i64, fspSet)
-  except:
-    f.close(); return
-  if sz >= sizeof(Ppo2Header):
-    var hdr = default(Ppo2Header)
-    let got = f.readBuffer(addr hdr, sizeof(Ppo2Header))
-    if got == sizeof(Ppo2Header) and hdr.magic == Ppo2Magic:
-      result = loadPpo2Body(f, hdr, sz)
-      f.close(); return
-    try: setFilePos(f, 0'i64, fspSet)
-    except: f.close(); return
   let hid = if sz == expectedParamCount(48) * sizeof(float32): 48
             elif sz == expectedParamCount(256) * sizeof(float32): 256
             else: 0
   if hid == 0:
-    f.close(); return
+    errMsg = "unrecognized PPO weights format or size (" & $sz & " B)"
+    return
   var w = newSeq[float32](sz div sizeof(float32))
-  let ok = f.readBuffer(addr w[0], sz) == sz
-  f.close()
-  if ok:
+  if f.readBuffer(addr w[0], sz) != sz:
+    errMsg = "short read on legacy PPO weights"
+  elif validateFiniteWeights(w, errMsg):
     result = PpoPolicy(hid: hid, obsDim: ObsDim, actDim: ActDim, isDuel: false, weights: w, loaded: true)
+
+proc loadPpoPolicy*(path: string; errMsg: var string): PpoPolicy =
+  result = default(PpoPolicy)
+  errMsg = ""
+  var f: File = default(File)
+  if not open(f, path, fmRead):
+    errMsg = "failed to open PPO weights file"
+    return
+  var sz = 0
+  if not fileByteSize(f, sz):
+    errMsg = "failed to query PPO weights file size"
+    f.close(); return
+  var isPpo2 = false
+  var hdr = default(Ppo2Header)
+  if sz >= sizeof(Ppo2Header):
+    let got = f.readBuffer(addr hdr, sizeof(Ppo2Header))
+    if got == sizeof(Ppo2Header) and hdr.magic == Ppo2Magic:
+      isPpo2 = true
+    elif not fileByteSize(f, sz):
+      errMsg = "failed to rewind PPO weights file"
+      f.close(); return
+  result = if isPpo2: loadPpo2Body(f, hdr, sz, errMsg)
+           else: loadLegacyBody(f, sz, errMsg)
+  f.close()
+
+proc loadPpoPolicy*(path: string): PpoPolicy =
+  var errMsg = ""
+  result = loadPpoPolicy(path, errMsg)
+  if not result.loaded and errMsg.len > 0 and errMsg != "failed to open PPO weights file":
+    echo "ERROR: ", errMsg, " in ", path
 
 proc forwardActorRaw(pol: PpoPolicy; x: openArray[float32]; outAct: var openArray[float32]) =
   let h = pol.hid; let o = pol.obsDim; let a = pol.actDim
