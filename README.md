@@ -6,13 +6,14 @@
 
 A [Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation, RL trainer, and cross-platform native `SDL3` + `SDL_gpu` multiplayer client on a **2.5D multi-lap deformable soil grid** (Bekker–Wong-inspired rut carving, lateral mud berms, thixotropic multi-pass soil churning, HE cratering, and hull belly-out drag).
 
-> **Download & Play Immediately:** Every green `main` push publishes portable pre-built bundles on [**Latest Releases**](https://github.com/gavmor/nimony-tank3d-rl/releases/latest):
+> **Download & Play Immediately:** Every green `main` push publishes portable pre-built bundles on [**Latest Releases**](https://github.com/gavmor/nimony-tank3d-rl/releases/latest) (all 3 OSes bit-exact hash-verified in CI):
 > - **Linux `x86_64`** (`.tar.gz` — Vulkan SPIR-V, `$ORIGIN/lib` bundling `libSDL3` + `libenet`, `libtank3d_env.so`)
 > - **macOS `arm64`** (`.tar.gz` — Apple Silicon Metal MSL + SPIR-V, `@executable_path/lib` bundling `libSDL3` + `libenet`)
-> - **Windows `x86_64`** (`.zip` — Direct3D 12 DXIL + Vulkan SPIR-V, bundling `SDL3.dll` + static `ENet` + MinGW runtime)
-> - **`play.html`** — Zero-dependency standalone 3D WebGL browser racer (human vs Q8 PPO AI)
+> - **Windows `x86_64`** (`.zip` — Direct3D 12 DXIL + Vulkan SPIR-V, bundling `SDL3.dll` + transitive `libiconv-2.dll` + static `ENet` + MinGW runtime)
+> - **`play.html`** — Zero-dependency standalone 3D WebGL browser racer (human vs embedded Q8 PPO AI, parity-verified against Nimony)
+> - **`duel-ppo-race.mp4`** & **`SHA256SUMS.txt`** — 15 s 720p H.264 DR-PPO duel visual smoketest video and release checksums
 
-| Competitive `Hid=256` Self-Play Duel (glTF 2.0 + PCF Shadows + HE VFX) | Full-Circuit Deformable Soil Overview & `fieldPairs` HUD |
+| Competitive `Hid=256` Self-Play Duel (glTF 2.0 + Hardware PCF Shadows + HE VFX) | Full-Circuit Deformable Soil Overview & `fieldPairs` HUD |
 | :---: | :---: |
 | ![Chase view of glTF 2.0 tanks carving ruts and firing HE shells](docs/chase_duel.png) | ![Overview of 64x48m deformable soil circuit with ImGui inspector](docs/overview_hud.png) |
 
@@ -21,18 +22,21 @@ A [Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation, RL t
 ## Core Architecture
 
 1. **Pure-Nimony + Sharded 1T OpenBLAS PPO & 2-Tank Competitive Self-Play (`train_ppo.nim`, `train_selfplay.nim`, `ppo_policy.nim`)**
-   - Solo time-trial PPO (`Hid=48` or `-d:hid256` 144k params, analytical backprop with startup gradcheck, `||<` parallel rollouts + `4×B=256` sharded 1T `cblas_sgemm` via 11 LOC `importc` to `libopenblas`).
-   - **2-Tank Competitive Self-Play PPO (`train_selfplay.nim`)**: function-preserving Net2WiderNet expansion from solo `Hid=48` (`O=21, A=2`) into `Hid=256` (`O=28, A=4` with rival relative pose/velocity, incoming shell proximity, cooldown, turret lead, and tactical HE fire trigger). Bundled in `assets/ppo_weights_h256_duel.bin` (`290 KB`, versioned `PPO2` header) alongside `assets/ppo_weights_h48.bin` (`28 KB`).
+   - Solo time-trial PPO (`Hid=48` or `-d:hid256` 144k params, analytical backprop with startup gradcheck covering 25 layer probes incl. `OffCB1`/`OffCB2`, exact saturated log-ratio clamp derivatives, Pardo et al. 2018 external time-limit truncation bootstrapping via `stepSlotCapture`, `||<` parallel rollouts + `4×B=256` sharded 1T `cblas_sgemm` via 11 LOC `importc` to `libopenblas`).
+   - **2-Tank Competitive Self-Play PPO (`train_selfplay.nim`)**: function-preserving Net2WiderNet expansion from solo `Hid=48` (`O=21, A=2`) into `Hid=256` (`O=28, A=4` with rival relative pose/velocity, incoming shell proximity, cooldown, turret lead, and tactical HE fire trigger). Bundled in `assets/ppo_weights_h256_duel.bin` (`291 KB`, versioned `PPO2` header) alongside `assets/ppo_weights_h48.bin` (`28 KB`), both validated fail-closed for IEEE-754 finiteness in `ppo_policy.nim`.
+   - **Zero-Copy Observation Projection & `||<` 3D Soil Sweep (`tank3d_core.nim`, `soil_sweep.nim`)**: `client_sim.buildObsForTank` delegates directly to `tank3d_core.buildObsCore` (`20.8×` faster than copying 48 KiB `SoilGrid` into `EnvSlot`, bit-exact `0.0` diff); `soil_sweep.nim` sweeps `SoilParams` grids across `||<` workers with zero worker-loop heap allocations (`96` full episodes / `118k` env-steps in `4.8 s`).
 2. **Cross-Platform `SDL3` + `SDL_gpu` Native 3D Client (`tank_client.nim`, `sdl3_gpu.nim`, `cgltf.nim`, `vfx.nim`, `gamepad.nim`)**
    - Queries `SDL_GetGPUShaderFormats(dev)` at startup to automatically load **Vulkan SPIR-V** (`.spv`), **Apple Metal** (`.msl`), or **Direct3D 12** (`.dxil`) compiled from one shared GLSL 450 shader set (`shaders/`).
    - Live `64×48` `RGBA32F` GPU heightmap displacement uploaded strictly after sim/rollback settles via `SDL_GPUCommandBuffer` capability token + headless `client_sim.nim` module boundary.
-   - **glTF 2.0 articulated tank meshes** (`assets/tank.glb` loaded via `cgltf.h` v1.15 -> `Hull`, `Turret`, `Barrel` with team tinting and `--no-gltf` procedural fallback), **1024×1024 directional depth shadow map + 3×3 PCF**, and zero-allocation stack-allocated client-side **mud spray / muzzle flash / HE smoke VFX** (`vfx.nim`).
-   - **Compile-time strippable tiers**: lean `tank_client` (`374 KB`), `-d:hud` Dear ImGui `v1.93.1` (`client_hud.nim` with main menu, Host/Join/room-code picker, live offline Bekker–Wong soil sandbox via `fieldPairs`, race podium & rematch), `-d:audio` `miniaudio 0.11.26` 3D spatializer (`miniaudio.nim`, `audio_engine.nim`), or `-d:hud -d:audio` (`tank_client_full`).
-   - **WASD+Mouse + `SDL_Gamepad` + Twin-Stick** controls with rollback-safe `SimFrame` rumble haptics (`gamepad.nim`).
+   - **glTF 2.0 articulated tank meshes** (`assets/tank.glb` loaded via `cgltf.h` v1.15 -> `Hull`, `Turret`, `Barrel` with team tinting, `--require-gltf`, and `--no-gltf` procedural fallback), **1024×1024 directional depth shadow map with hardware comparison 3×3 PCF (`sampler2DShadow`) + dynamic `textureSize(uShadowMap, 0)`**, and zero-allocation stack-allocated client-side **mud spray / muzzle flash / HE smoke VFX** (`vfx.nim`).
+   - **Compile-time strippable tiers**: lean `tank_client` (`445 KB`), `-d:hud` Dear ImGui `v1.93.1` (`client_hud.nim` with main menu, Host/Join/room-code picker, live offline Bekker–Wong soil sandbox via `fieldPairs`, Yaw Assist / Centerline Start Grid toggles, race podium & rematch), `-d:audio` `miniaudio 0.11.26` 3D spatializer (`miniaudio.nim`, `audio_engine.nim`, `80 m` full-diagonal rolloff), or `-d:hud -d:audio` (`tank_client_full`, `2.1 MB`).
+   - **CLI Soil Presets & Controls**: `--soil-preset:{default,balanced,firm,deep-mud}`, validated per-field overrides (`--sinkage`, `--berm`, `--thixotropy`, `--mud-drag`, `--belly-drag`, `--crater-radius`, `--crater-depth`), and `--centerline` (all round-tripping bit-exact through `.rep` replays); **WASD+Mouse + `SDL_Gamepad` + Twin-Stick** controls with rollback-safe `SimFrame` rumble haptics (`gamepad.nim`).
 3. **WAN-Hardened Deterministic ENet UDP Rollback & `.rep` Replays (`enet_rollback.nim`, `match_coro.nim`, `wan_replay.nim`, `wan_test.nim`)**
-   - `76 LOC` pure `importc` to `libenet`, flat value-type `WorldState` (`1.20 µs` `memcpy` snapshots, `16.79 µs` 8-frame re-sim, `1.0 KB/s` wire bandwidth).
-   - Non-blocking 30 Hz `.passive` coroutine match lifecycle (`npMenu → npWaitingForPeer / npConnecting → npCountdown → npActive → npFinished → rematch`), deterministic 32-bit FNV-1a room-code & protocol-version filter in ENet `CONNECT` `data` (`--room:<code>`, non-cryptographic — see [Threat Model](#multiplayer-networking--room-code-threat-model)), GGPO `--input-delay:0..4` + clock-drift pacing, periodic 60-frame `SimFrame` FNV-1a64 desync detector on reliable channel 1, and portable `.rep` deterministic replays (`--record-rep` / `--play-rep`).
-4. **Playable 3D WebGL Browser Racer (`play.html`)**, **pure-Nimony ARS (`tank3d_multilap.nim`)**, **C-ABI `.so` + PyTorch PPO (`tank3d_vec_env.nim`, `train_ppo.py`)**, and **archived standalone MuJoCo 4.2.0 C-API PoC (`examples/mujoco_backend/`)**.
+   - `76 LOC` pure `importc` to `libenet`, flat value-type `WorldState` (`1.20 µs` `memcpy` snapshots, `16.79–17.45 µs` 8-frame re-sim, `1.0 KB/s` wire bandwidth), and explicit ring-cap pacing + wire input sanitization.
+   - Non-blocking 30 Hz `.passive` coroutine match lifecycle (`npMenu → npWaitingForPeer / npConnecting → npCountdown → npActive → npFinished → rematch`), deterministic 32-bit FNV-1a room-code & protocol-version filter in ENet `CONNECT` `data` (`--room:<code>`, non-cryptographic — see [Threat Model](#multiplayer-networking--room-code-threat-model)), GGPO `--input-delay:0..4` + clock-drift pacing, periodic 60-frame `SimFrame` FNV-1a64 desync detector on reliable channel 1, and portable `.rep` deterministic replays (`--record-rep` / `--play-rep`, preserving `SoilParams` & `centerlineStart`).
+4. **Hardened Standalone WebGL Racer (`play.html`), Pure-Nimony ARS (`tank3d_multilap.nim`), Cross-Platform C-ABI RL Library (`tank3d_vec_env.nim`, `train_ppo.py`), & Archived MuJoCo 4.2.0 PoC (`examples/mujoco_backend/`)**
+   - `play.html` stays 100% single-file offline (zero external URLs/deps), with CI-verified bit-for-bit `H256` duel + `H48` solo Q8 weight exports (`scripts/export_play_weights.py`), verbatim JS-vs-Nimony terrain physics parity (`tests/test_play_html.mjs`), WebGL shader compile/link error overlays, and `webglcontextlost`/`webglcontextrestored` resource recovery.
+   - `libtank3d_env.{so,dylib,dll}` exposes `tank3d_step` + additive `tank3d_step_ex` (Pardo truncation `final_obs` capture), validated across Linux (`x86_64`) and macOS (`arm64`) CI.
 
 ---
 
@@ -40,13 +44,13 @@ A [Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation, RL t
 
 Rather than relying on runtime assertions or defensive null checks, this repo encodes its core safety and determinism invariants directly in Nimony 6.0.0's type system and compiler pipeline — verified on every commit by `make test-invariants` (all **16** compile-time proofs: 14 negative + 2 positive controls + **`5/5` FLMM** maintainability gate):
 
-1. **Zero `lenientnils` Repo-Wide:** Strict non-nil `ptr` / `cstring` enforced across all `.nim` modules. Fallible C constructors (`SDL_CreateGPUDevice`, `ma_shim_engine_create`, `SDL_OpenGamepad`) return `nil ptr T`, are narrowed once at the boundary into `GpuSession` / `NetSession` / `AudioState` / `GamepadHandle`, and every internal proc takes guaranteed non-nil `ptr T`.
+1. **Zero `lenientnils` Repo-Wide:** Strict non-nil `ptr` / `cstring` enforced across all `.nim` modules (including `examples/mujoco_backend/`). Fallible C constructors (`SDL_CreateGPUDevice`, `ma_shim_engine_create`, `SDL_OpenGamepad`, `mj_loadXML`) return `nil ptr T`, are narrowed once at the boundary into `GpuSession` / `NetSession` / `AudioState` / `GamepadHandle`, and every internal proc takes guaranteed non-nil `ptr T`.
 2. **`.passive` Coroutines (`match_coro.nim`):** Linear, non-blocking 30 Hz state machines (`delay()` + `suspend()` on a 1-slot `TickScheduler`) driving the ENet `--host`/`--join` handshake, room-code/protocol-version filtering, 3-2-1 countdown, timeout transitions, and post-match rematch voting without blocking the 60–144 Hz SDL3 render loop.
-3. **Compile-Time Mono Spatial Audio (`miniaudio.nim`):** `MonoPcm*[N: static int]` enforces mono-only 3D buffers at compile time (CTFE-baked into `.rodata`), move-only RAII (`=copy {.error.}`, `=wasMoved`, `=destroy`) locks down `SpatialVoice` & `VoicePool[N]` (`cursor: range[0..N-1]`), and attenuation `Meters` rolloff derives directly from `GridW * CellSize`.
+3. **Compile-Time Mono Spatial Audio (`miniaudio.nim`):** `MonoPcm*[N: static int]` enforces mono-only 3D buffers at compile time (CTFE-baked into `.rodata`), move-only RAII (`=copy {.error.}`, `=wasMoved`, `=destroy`) locks down `SpatialVoice` & `VoicePool[N]` (`cursor: range[0..N-1]`), and attenuation `Meters` rolloff derives `AudioMaxDist = ArenaDiag` (`80.0 m`) directly from `ArenaW` and `ArenaD` at compile time.
 4. **Move-Only RAII Gamepad & Haptics (`gamepad.nim`):** `GamepadHandle` deletes `=copy` (`{.error.}`) and auto-closes via `=destroy`, while rumble impulses deduplicate against `SimFrame` watermarks so ENet rollbacks never double-rumble.
 5. **Definition-Site Checked Concepts (`ppo_policy.nim`, `client_sim.nim`):** `Policy` (`decide(p, obs)`) and `SimBackend` (`stepSim`, `snapshotSim`, `stateHash`, `currentFrame`) monomorphize with zero vtable overhead and fail at instantiation if any conformance drifts. `ClientWorld` is currently the sole `SimBackend` conformance (`rollbackAndResim` is concrete to `ClientWorld`; `examples/mujoco_backend/` is an archived standalone C-API PoC, not a drop-in `SimBackend` backend).
 6. **Zero-Cost `distinct` Units (`client_sim.nim`):** `SimFrame` (`distinct uint32`), `Meters` (`distinct float32`), and `Radians` (`distinct float32`) prevent mixing render ticks with sim frames or degrees with radians at zero runtime cost.
-7. **Live NIF Compiler Plugin (`plugins/check_sim_purity.nim`) & `5/5` FLMM Gate (`scripts/check_flmm.py`):** A Nimony template plugin (`template deterministicSim*(body: typed)`) walks the immediate typed NIF AST of each `deterministicSim:` block (guarding `stepClientWorld`, `rollbackAndResim`, and `client_sim.nim` tick helpers) and rejects direct `CallX`/`CmdX` calls whose resolved callee basename is in `ForbiddenCalls` (heap alloc/resize: `alloc*`/`realloc`/`newSeq`/`setLen`/`newString*`; RNG/wall-clock: `rand`/`randomize`/`SDL_GetTicks`/`epochTime`/`getTime`; GPU/HUD/audio/stdout I/O: `SDL_AcquireGPUCommandBuffer`/`SDL_UploadToGPUTexture`/`SDL_BeginGPURenderPass`/`igNewFrame`/`igPrepareDrawData`/`ma_shim_voice_start`/`echo`/`write`/`writeLine`). **Exact scope:** this is a tree-local syntactic/symbol check (after template expansion, before `{.inline.}` expansion), **not** a whole-program purity or type-validation proof — it does not ban `add`, does not resolve indirect proc-variable calls, and does not inspect bodies of unannotated helpers, foreign modules (`tank3d_core.nim`), stdlib internals, or permitted C `importc` calls (`memcpy`/`memset`). `scripts/check_flmm.py` enforces **Ozturk (2025) `5/5` FLMM** (`H = 0.0%`, `VH = 0.0%`, `M <= 25.0%`) across all 23 `.nim` files.
+7. **Live NIF Compiler Plugin (`plugins/check_sim_purity.nim`) & `5/5` FLMM Gate (`scripts/check_flmm.py`):** A Nimony template plugin (`template deterministicSim*(body: typed)`) walks the immediate typed NIF AST of each `deterministicSim:` block (guarding `stepClientWorld`, `rollbackAndResim`, and `client_sim.nim` tick helpers) and rejects direct `CallX`/`CmdX` calls whose resolved callee basename is in `ForbiddenCalls` (heap alloc/resize: `alloc*`/`realloc`/`newSeq`/`setLen`/`newString*`; RNG/wall-clock: `rand`/`randomize`/`SDL_GetTicks`/`epochTime`/`getTime`; GPU/HUD/audio/stdout I/O: `SDL_AcquireGPUCommandBuffer`/`SDL_UploadToGPUTexture`/`SDL_BeginGPURenderPass`/`igNewFrame`/`igPrepareDrawData`/`ma_shim_voice_start`/`echo`/`write`/`writeLine`). **Exact scope:** this is a tree-local syntactic/symbol check (after template expansion, before `{.inline.}` expansion), **not** a whole-program purity or type-validation proof — it does not ban `add`, does not resolve indirect proc-variable calls, and does not inspect bodies of unannotated helpers, foreign modules (`tank3d_core.nim`), stdlib internals, or permitted C `importc` calls (`memcpy`/`memset`). `scripts/check_flmm.py` enforces **Ozturk (2025) `5/5` FLMM** (`H = 0.0%`, `VH = 0.0%`, `M <= 25.0%`) across all **24** root/plugin `.nim` files (`9,558 LOC`, `613` procs: `L=90.0% M=10.0% H=0.0% VH=0.0%`).
 
 ---
 
@@ -55,13 +59,17 @@ Rather than relying on runtime assertions or defensive null checks, this repo en
 | Mode | Details | Throughput / Latency | Result |
 | :--- | :--- | :--- | :--- |
 | **Pure-Nimony Physics (`tank3d_core.nim`)** | 64 envs × 4T (`nimony c --opt:speed --cpuPreset:x86-64-v3`, `-ffp-contract=off`, bounds checks ON) | **2.66M–3.43M env-steps/sec** | Bit-exact IEEE-754 parity with Rust (`2.81M`) & strict-FP C++ (`3.13M`) |
+| **Cross-OS Determinism (`make test-cross-os-hash`)** | Linux `x86_64` GCC vs macOS `arm64` Clang vs Windows `x86_64` UCRT64 | Enforced on every CI push | **100% bit-identical** (`core=521219377019393788`, `client=1368095660827110168`) |
+| **Zero-Copy Observation (`buildObsForTank`)** | `tank3d_core.buildObsCore` direct pass vs legacy 48 KiB `EnvSlot` copy (`#45`) | **`109.3 ns/call`** (**`20.8×`** faster vs `2,274 ns`) | Bit-exact `0.0` float32 diff; eliminates 96 KiB stack `memset`+`memcpy` per call |
+| **`||<` 3D `SoilParams` Sweep (`make soil-sweep`)** | 12 configs × 8 full episodes (`118,284` env-steps, both formations & policies) | **`4.78 s`** (**`24.8k` env-steps/sec** on 4 cores) | `balanced` preset cuts stalls **`87.5% → 0.0%`** & lifts gates `17.4 → 24.4` |
 | **Solo OpenBLAS PPO (`make ppo-blas`)** | `Hid=48` (6.9k params), `4×B=256` `||<` + `OPENBLAS_NUM_THREADS=1` | **69.8k–70.7k end-to-end steps/sec** (**1.94×** vs scalar) | **18/18 gates** fixed; **81%** unseen 3-lap tracks (`assets/ppo_weights_h48.bin`) |
-| **Competitive Self-Play PPO (`make ppo-selfplay`)** | `Hid=256` (`O=28, A=4`, `PPO2`), `4×B=256` `||<` 1T OpenBLAS, Net2WiderNet + self-play | **`5.96e-8`** scalar-vs-BLAS parity | **74/100 (74%)** paired P0+P1 win rate vs solo `Hid=48` (`P0=39/50, P1=35/50`, `avgGates=10.87 vs 5.81`, `515` surgical HE shots) |
-| **ENet UDP Rollback (`make rollback`)** | 2-peer loopback UDP, ~125 ms delay, 11% drops, 600 frames | **`1.20 µs`** `memcpy` snap / **`16.79 µs`** 8-frame re-sim / **`1.0 KB/s`** wire | **Bit-exact** `0/49,308` byte diffs across 229 rollbacks |
+| **Competitive Self-Play PPO (`make ppo-selfplay`)** | `Hid=256` (`O=28, A=4`, `PPO2`), `4×B=256` `||<` 1T OpenBLAS, Net2WiderNet + self-play | **`8.20e-8`** 4-worker BLAS-vs-scalar parity | **74/100 (74%)** paired P0+P1 win rate vs solo `Hid=48`; see `docs/selfplay_diagnostics.md` |
+| **ENet UDP Rollback (`make rollback`)** | 2-peer loopback UDP, ~125 ms delay, 11% drops, 600 frames | **`1.20 µs`** `memcpy` snap / **`17.45 µs`** 8-frame re-sim / **`1.0 KB/s`** wire | **Bit-exact** `0/49,308` byte diffs across 229 rollbacks |
 | **WAN Rollback & Replay (`make client-wan-test`)** | 1,200f simulated WAN (140 ms RTT ±25 ms, 5% loss, 2% skew, `delay=2`) + live `.rep` | `maxRollbackDepth=4`, 1-bit flip detected at next 60f checkpoint | **Bit-exact** across Host, Join, and `--play-rep` (`FNV1a64` identical) |
-| **Native `SDL_gpu` Client (`make client*`)** | Vulkan SPIR-V / Metal MSL / D3D12 DXIL + glTF 2.0 + 1024×1024 PCF shadows + ImGui + 3D audio | **374 KB** lean (`2.0 MB` full HUD+Audio) | Verified on Linux (`llvmpipe` offscreen + 2-peer live), macOS `arm64`, and Windows `x86_64` |
-| **Python `ctypes` → `libtank3d_env.so`** (`make bench`) | 64 vectorized envs via `||<` | **~1.27M 3D env-steps/sec** | 110 KB `.so`, linked only against `libc.so.6` |
-| **MuJoCo 4.2.0 PoC (`examples/mujoco_backend/`)** | 64 race-free `mjModel`s (`<size memory="512K"/>`) + live `hfield_data` | **`176.6k` env-steps/sec** / **`0.180 µs`** `mj_getState` + hfield snap | Archived standalone C-API PoC (not a `SimBackend` / `EnvSlot` backend) |
+| **Native `SDL_gpu` Client (`make client*`)** | Vulkan SPIR-V / Metal MSL / D3D12 DXIL + glTF 2.0 + hardware PCF shadows + ImGui + 3D audio | **445 KB** lean (`2.1 MB` full HUD+Audio) | Verified on Linux (`llvmpipe` offscreen + 15s H.264 duel video), macOS `arm64`, and Windows `x86_64` |
+| **Python `ctypes` → `libtank3d_env.{so,dylib}`** (`make bench`) | 64 vectorized envs via `||<`, additive `tank3d_step_ex` truncation API | **~1.27M 3D env-steps/sec** | `119 KB` `.so` (`libc.so.6` only); CI-verified on Linux `x86_64` & macOS `arm64` |
+| **Browser `play.html` Parity (`make test-play-html`)** | Verbatim `play.html` JS vs Nimony `tank3d_core`/`client_sim` (5 scenarios + Q8) | `posErr=5.79e-6`, `hErr=1.12e-5` (3,072 cells) | Bit-exact Q8 payload match for both `H256` duel (`74,268 B`) & `H48` solo (`3,530 B`) |
+| **MuJoCo 4.2.0 PoC (`examples/mujoco_backend/`)** | 64 race-free `mjModel`s (`<size memory="512K"/>`) + live `hfield_data` | **`155k–177k` env-steps/sec** / **`0.198 µs`** `mj_getState` + hfield snap | `0.0` drift on `qpos`/`qvel`/`mjSTATE_INTEGRATION`/`hfield` (8 & 24 steps), `8/8` fault checks, `5/5` FLMM |
 
 ---
 
@@ -69,28 +77,32 @@ Rather than relying on runtime assertions or defensive null checks, this repo en
 
 | Path | Description |
 | :--- | :--- |
-| `tank3d_core.nim` | Shared 6-DOF tracked tank physics, 2.5D multi-pass Bekker–Wong soil grid (`SoilParams`, `{.passC: "-ffp-contract=off".}`), `sampleSoilObs`, and `EnvSlot` |
+| `tank3d_core.nim` | Shared 6-DOF tracked tank physics, 2.5D multi-pass Bekker–Wong soil grid (`SoilParams`, `{.passC: "-ffp-contract=off".}`), `sampleSoilObs`, zero-copy `buildObsCore`, and `stepSlotCapture` |
 | `client_sim.nim` | Headless deterministic 2-tank + HE crater + `memcpy` rollback + `SimBackend` concept + `func interpolate` (`RenderState`) + `SimFrame`/`Meters`/`Radians` + stack-allocated `AudioQueue` |
-| `tank_client.nim` | Cross-platform `SDL3` + `SDL_gpu` client (Vulkan/Metal/D3D12, 1024×1024 PCF shadows, glTF 2.0 tanks, rollback smoothing, live ENet `--host`/`--join`, `--record-rep`/`--play-rep`, `--record-rgba`, `--shot-on-phase`) |
-| `sdl3_gpu.nim` | Pure-Nimony strict non-nil `importc` binding to SDL3 windowing, input, `SDL_Gamepad`, and `SDL_gpu` (0 C shim) |
-| `client_hud.nim` / `cimgui.nim` | Compile-time gated (`-d:hud`) Dear ImGui `v1.93.1` HUD: main menu, Host/Join/room picker, live offline Bekker–Wong `fieldPairs` soil sandbox, race podium, and rematch overlay (`third_party/cimgui_sdl3.cpp`) |
-| `miniaudio.nim` / `audio_engine.nim` | Compile-time gated (`-d:audio`) `MonoPcm[N]` CTFE waveforms, move-only `VoicePool[N]`, and `SimFrame`-deduplicated `miniaudio 0.11.26` 3D spatializer (`third_party/miniaudio_shim.c`) |
+| `tank_client.nim` | Cross-platform `SDL3` + `SDL_gpu` client (Vulkan/Metal/D3D12, hardware PCF shadows, glTF 2.0 tanks, rollback smoothing, `--soil-preset`, `--centerline`, live ENet `--host`/`--join`, `--record-rep`/`--play-rep`, `--record-rgba`, `--shot-on-phase`) |
+| `sdl3_gpu.nim` | Pure-Nimony strict non-nil `importc` binding to SDL3 windowing, input, `SDL_Gamepad`, and `SDL_gpu` (0 C shim, ABI-verified against SDL `3.4.22` headers) |
+| `client_hud.nim` / `cimgui.nim` | Compile-time gated (`-d:hud`) Dear ImGui `v1.93.1` HUD: main menu, Host/Join/room picker, live offline Bekker–Wong `fieldPairs` soil sandbox, Yaw Assist / Centerline Grid toggles, race podium, and rematch overlay (`third_party/cimgui_sdl3.cpp`) |
+| `miniaudio.nim` / `audio_engine.nim` | Compile-time gated (`-d:audio`) `MonoPcm[N]` CTFE waveforms, move-only `VoicePool[N]`, `ArenaDiag` (`80 m`) compile-time rolloff, and `SimFrame`-deduplicated `miniaudio 0.11.26` 3D spatializer (`third_party/miniaudio_shim.c`) |
 | `cgltf.nim` / `assets/tank.glb` | Thin `cgltf.h` v1.15 loader (`third_party/cgltf_shim.c`) + CC0 procedural glTF 2.0 articulated tank generator (`scripts/gen_tank_glb.py`) |
 | `vfx.nim` | Pure client-side stack-allocated (`array[256, Particle]`) mud spray, muzzle flash, and HE smoke/ember VFX synced to `SimFrame` |
 | `gamepad.nim` | Move-only RAII `SDL_Gamepad` hot-plug controller (WASD-style + twin-stick) & rollback-safe `SimFrame` rumble haptics |
 | `match_coro.nim` | Exhaustive `NetSession` sum type + non-blocking 30 Hz `.passive` coroutine lobby, deterministic 32-bit FNV-1a room-code/protocol filter (non-cryptographic), 3-2-1 countdown, and rematch voting |
-| `wan_replay.nim` / `wan_test.nim` | GGPO `--input-delay`, clock-drift pacing, 60-frame FNV-1a64 desync detector, `.rep` replay recorder/player, and 1,200-frame simulated WAN stress test |
-| `ppo_policy.nim` | Definition-site checked `Policy` concept + loader for legacy headerless (`Hid=48`/`Hid=256`) and versioned `PPO2` duel weights |
+| `wan_replay.nim` / `wan_test.nim` | GGPO `--input-delay`, clock-drift pacing, 60-frame FNV-1a64 desync detector, `.rep` replay recorder/player (preserving `SoilParams` & `centerlineStart`), and 1,200-frame simulated WAN stress test |
+| `ppo_policy.nim` | Definition-site checked `Policy` concept + fail-closed IEEE-754 finiteness loader for legacy headerless (`Hid=48`/`Hid=256`) and versioned `PPO2` duel weights |
 | `train_ppo.nim` / `train_selfplay.nim` | Solo PPO trainer (`-d:useBlas -d:blasParChunks -d:hid256`) and 2-tank competitive self-play PPO trainer (`assets/ppo_weights_h256_duel.bin`) |
+| `soil_sweep.nim` | Zero-heap `||<`-parallel 3D `SoilParams` sweep harness benchmarking mud sinkage, belly drag, stalls, gate throughput, and rut/rim geometry across presets & formations (`make soil-sweep`) |
+| `tank3d_vec_env.nim` / `tank3d_env.py` / `train_ppo.py` | Cross-platform C-ABI shared library (`tank3d_step` + `tank3d_step_ex`), Python `ctypes`/NumPy/PyTorch wrapper, and validated PyTorch PPO trainer |
+| `tank3d_multilap.nim` | Pure-Nimony Augmented Random Search (ARS) trainer with 0-ULP `tank3d_core.stepSlot` scoring parity and bitwise serial-vs-`||<` determinism |
 | `openblas.nim` / `enet.nim` | Minimal cross-platform `importc` bindings to `cblas_sgemm` (`11 LOC`) and `libenet` (`76 LOC`) |
 | `enet_rollback.nim` | 2-peer loopback UDP GGPO-style deterministic `memcpy` rollback verifier + micro-benchmarks |
-| `shaders/` | GLSL 450 shaders (`terrain.{vert,frag}`, `mesh.{vert,frag}`, `shadow.frag`) compiled to `.spv`, `.msl`, and `.dxil` |
+| `shaders/` | GLSL 450 shaders (`terrain.{vert,frag}`, `mesh.{vert,frag}`, `shadow.frag`) compiled to `.spv`, `.msl`, and `.dxil` with hardware `sampler2DShadow` PCF & dynamic `textureSize` |
 | `plugins/check_sim_purity.nim` | Live Nimony NIF template plugin rejecting direct denylisted alloc/RNG/clock/IO/GPU/HUD/audio calls inside `deterministicSim:` blocks (tree-local, not call-graph) |
-| `scripts/` | `build_deps.sh`, `compile_shaders.sh`, `test_invariants.sh`, `check_flmm.py`, `gen_tank_glb.py`, `package_release{,_macos,_win}.sh` |
-| `docs/threat_model.md` | Multiplayer networking & `--room:<code>` threat model, exact non-guarantees, plaintext logging behavior, and LAN/VPN deployment guidance |
-| `.github/workflows/ci-release.yml` | 3-OS CI & automated release pipeline (`ubuntu-24.04`, `macos-latest` arm64, `windows-2022` x86_64) |
-| `play.html` | Self-contained zero-dependency 3D WebGL browser tank racer (WASD+Mouse vs embedded Q8 PPO AI) |
-| `examples/mujoco_backend/` | Archived standalone MuJoCo 4.2.0 C-API proof-of-concept (`88 LOC` `importc`, live `hfield_data`, `0.180 µs` `mj_getState` snapshots; does not implement `SimBackend` or `EnvSlot`) |
+| `scripts/` | `build_deps.sh`, `trusted_digests.sha256`, `verify_sha256.sh`, `check_prereqs.sh`, `compile_shaders.sh`, `test_invariants.sh`, `check_flmm.py`, `check_cpu_baseline.py`, `verify_ppm.py`, `export_play_weights.py`, `gen_tank_glb.py`, `render_duel_video.sh`, `package_release{,_macos,_win}.sh` |
+| `tests/` | 23 automated regression, ABI, determinism, gradient, browser-parity, physics, supply-chain, and Makefile portability test suites (`make test-wave1`..`test-wave6`) |
+| `docs/` | Empirical & engineering audit reports: [`threat_model.md`](docs/threat_model.md), [`supply_chain.md`](docs/supply_chain.md), [`soil_sweep_report.md`](docs/soil_sweep_report.md), [`selfplay_diagnostics.md`](docs/selfplay_diagnostics.md), [`ars_eval_report.md`](docs/ars_eval_report.md), [`play_html_parity.md`](docs/play_html_parity.md), [`shadow_audio_investigation.md`](docs/shadow_audio_investigation.md) |
+| `.github/workflows/ci-release.yml` | 3-OS CI & automated release pipeline (`ubuntu-24.04`, `macos-latest` arm64, `windows-2022` x86_64) with SHA-256 download verification & cross-OS hash comparison |
+| `play.html` | Self-contained zero-dependency 3D WebGL browser tank racer (WASD+Mouse vs embedded Q8 `H256`/`H48` PPO AI, WebGL shader/context-loss handling, Nimony physics parity) |
+| `examples/mujoco_backend/` | Archived standalone MuJoCo 4.2.0 C-API proof-of-concept (`test_mujoco_faults.sh` 8/8 checks, `0.198 µs` `mj_getState` snapshots, zero `lenientnils`, `5/5` FLMM; does not implement `SimBackend` or `EnvSlot`) |
 
 ---
 
@@ -102,6 +114,7 @@ Rather than relying on runtime assertions or defensive null checks, this repo en
 | **Aim Turret** | Mouse cursor over terrain | Right stick |
 | **Fire HE Shell** | Left Click or `Space` | `RB` or `RT` |
 | **Cycle Camera** (`Chase` / `Overview` / `Gunner`) | `C` | `Back` / `View` |
+| **Toggle Yaw Assist / Centerline Start Grid** | `Y` / `G` | HUD checkboxes |
 | **Unflip Tank** | `R` | `Y` / `Triangle` |
 | **Reset / Rematch / Quit** | `F` / HUD buttons / `Esc` | `LB` / `Esc` |
 
@@ -204,36 +217,41 @@ make release-pkg VERSION=local                            # Packages & verifies 
 ### Build, Play & Verify (Linux / macOS)
 
 ```bash
-# 0. Build pinned native dependencies (SDL 3.4.22, ImGui v1.93.1, miniaudio 0.11.26, cgltf 1.15)
+# 0. Build SHA-256-verified pinned native dependencies (SDL 3.4.22, ImGui v1.93.1, miniaudio 0.11.26, cgltf 1.15)
+#    Verifies host tools upfront (scripts/check_prereqs.sh) and archive digests (scripts/trusted_digests.sha256).
 make deps
 
 # 1. Compile cross-platform shaders & native 3D client tiers
-make client                                       # lean 374 KB binary (SDL_gpu + glTF + shadows + ENet)
+make client                                       # lean 445 KB binary (SDL_gpu + glTF + hardware PCF shadows + ENet)
 make client-hud                                   # + Dear ImGui v1.93.1 Menu, Soil Sandbox & Lobby HUD (-d:hud)
 make client-audio                                 # + miniaudio 3D spatial audio (-d:audio)
-make client-full                                  # + HUD + 3D spatial audio (-d:hud -d:audio)
+make client-full                                  # + HUD + 3D spatial audio (-d:hud -d:audio, 2.1 MB)
 
-# 2. Play, spectate, host/join, or record replays
+# 2. Play, spectate, tune soil presets, host/join, or record replays
 ./build/tank_client_full                                                # Main menu / Human vs PPO AI
 ./build/tank_client_full --weights:assets/ppo_weights_h256_duel.bin     # Human vs Hid=256 competitive HE-firing AI
-./build/tank_client_full --weights:assets/ppo_weights_h256_duel.bin --spectate
+./build/tank_client_full --weights:assets/ppo_weights_h256_duel.bin --spectate --centerline --soil-preset:balanced
 ./build/tank_client_full --host 17400 --room:mud2026 --input-delay:2 --record-rep:match.rep
 ./build/tank_client_full --join 127.0.0.1 17400 --room:mud2026 --input-delay:2
 ./build/tank_client_full --play-rep:match.rep                           # Deterministic replay playback
 ./build/tank_client_full --cam:chase --record-rgba:frames.rgba --steps:300
 ./build/tank_client_full --host 17400 --shot-on-phase:countdown --headless-shot:lobby.ppm
 
-# 3. Run compile-time invariant suite, FLMM 5/5 gate & networking tests
+# 3. Run compile-time invariants, FLMM 5/5 gate, full Wave 1–6 verification & networking tests
 make test-invariants                              # 16 compile-time proofs (14 negative + 2 positive) + 5/5 FLMM gate
 make check-flmm                                   # Ozturk (2025) FLMM 5/5 check standalone
+make test-cross-os-hash                           # Cross-OS bit-exact core + client simulation hash probe
+make test-wave1 test-wave2 test-wave4 test-wave5 test-wave6
 make client-shot                                  # Offscreen Vulkan render verification (llvmpipe/GPU)
 make client-net-test                              # 2-process bit-exact ENet rollback
 make client-net-test-full                         # 2-process rollback + spatial audio deduplication
 make client-net-auth-test                         # Mismatched room-code rejection + matching-code parity (filter test, not security)
 make client-wan-test                              # 1,200f WAN jitter/loss/skew + desync detector + .rep roundtrip
 make release-pkg VERSION=local                    # Build & smoke-test portable OS release archive
+make release-video                                # Render 15s 720p H.264 DR-PPO duel smoketest (accepts DUEL_VIDEO_ARGS)
 
-# 4. Train PPO in Nimony (sharded 1T OpenBLAS or zero-dep scalar)
+# 4. Sweep 3D SoilParams & train PPO in Nimony (sharded 1T OpenBLAS or zero-dep scalar)
+make soil-sweep                                   # ||<-parallel 3D SoilParams sweep (12 presets, 96 episodes in ~4.8s)
 make ppo-selfplay                                 # 2-tank competitive Hid=256 self-play PPO (4x B=256 ||<)
 ./build/train_selfplay --eval-only                # Verify scalar/BLAS parity & 100-match paired P0+P1 win rate
 make ppo-blas                                     # Solo Hid=48 (~70.7k sps)
@@ -242,7 +260,7 @@ make ppo-native                                   # Zero external dependencies (
 make ppo-bench                                    # Quick 16-update OpenBLAS PPO benchmark
 make rollback                                     # Headless ENet UDP + memcpy rollback benchmark
 
-# 5. Browser fallback (zero native deps)
+# 5. Browser fallback (zero native deps, parity-verified by `make test-play-html`)
 make play                                         # serves play.html on http://localhost:8080/play.html
 ```
 
@@ -254,15 +272,16 @@ make play                                         # serves play.html on http://l
 | `rollback`, `wan-test`, `test-cross-os-hash`, `test-invariants`, `check-flmm` | CI-verified | CI-verified | CI-verified | `test-invariants` / `check-flmm` require Python 3 |
 | `client-net-test`, `client-net-test-full`, `client-net-auth-test`, `client-wan-test` | CI-verified | CI-verified | CI-verified | Loopback 2-peer ENet + `.rep` tests (run via POSIX/MSYS2 bash) |
 | `release-pkg` | CI-verified | CI-verified | CI-verified | Dispatches to `package_release.sh` (Linux, needs `patchelf`), `package_release_macos.sh`, or `package_release_win.sh` |
-| `lib` (default `all`), `bench`, `test-ctypes-env`, `test-vec-env` | CI-verified | Portable | Portable | Emits `libtank3d_env.{so,dylib,dll}` & auto-loads in `tank3d_env.py`; CI currently verifies Linux |
+| `lib` (default `all`), `test-ctypes-env` | CI-verified | CI-verified | Portable | Emits `libtank3d_env.{so,dylib,dll}` & auto-loads in `tank3d_env.py` |
+| `bench`, `test-vec-env` | CI-verified | Portable | Portable | C ABI (`test_vec_env_c.c`) + Python ABI (`test_vec_env_abi.py`) |
 | `ppo-blas`, `ppo-blas-256`, `ppo-bench`, `ppo-selfplay`, `test-wave4-ppo`, `test-wave4-selfplay` | CI-verified | Requires OpenBLAS | Requires OpenBLAS | Links `-lopenblas` (`libopenblas-dev` on Linux) |
 | `ppo-torch` | Supported | Portable | Portable | Requires Python 3 + PyTorch + `make lib` |
 | `es`, `ppo-native`, `soil-sweep`, `test-ppo-loader`, `test-wave4-ars`, `test-wave5-physics`, `test-train-ppo-py`, `play` | Supported | Supported | Supported | Zero native graphics/BLAS deps (`test-train-ppo-py` & `play` need Python 3) |
 | `ppo-native-n` | Experimental | Experimental | Experimental | `nimony n` native backend (executables-only, no `--cpuPreset`) |
 | `test-wave1`, `test-wave2`, `test-gltf-nodes`, `test-wave5-graphics-audio` | CI-verified | Portable | Portable | Requires `make deps` + ENet + shaders; CI currently runs on Linux |
 | `test-play-html`, `test-wave5` | CI-verified | Supported | Supported | Requires Python 3 + Node.js (`node`) |
+| `test-wave6`, `test-wave6-deps`, `test-wave6-makefile` | CI-verified | Supported | Supported | Isolated supply-chain SHA-256, dependency pin, preflight & `make -n` tests (see [`docs/supply_chain.md`](docs/supply_chain.md)) |
 | `client-shot`, `release-video` | CI-verified | Linux-oriented | Linux-oriented | Offscreen Vulkan (`SDL_VIDEODRIVER=offscreen`, `llvmpipe`/GPU); `release-video` requires `ffmpeg` |
-| `test-wave6-makefile` | CI-verified | Supported | Supported | Isolated `make -n` portability & dependency-precedence regression suite |
 
 ---
 
@@ -300,7 +319,7 @@ The `--room:<code>` flag (default `"public"`) is a **non-cryptographic room-labe
 - **Action Space:**
   - Solo (`ActDim = 2` in `[-1, 1]`): `[left_track_throttle, right_track_throttle]`
   - Competitive Duel (`DuelActDim = 4` in `[-1, 1]`): `[left_track, right_track, turret_aim_lead, he_fire_trigger]`
-- **Terminal Info (`4` × `float32`, valid when `done[i] == 1`):** `[episode_return, gates_cleared, max_rut_m, finished_flag]`
+- **Terminal Info (`4` × `float32`, valid when `done[i] == 1`):** `[episode_return, gates_cleared, max_rut_m, finished_flag]`; `tank3d_step_ex` / `Tank3DVecEnv.step_ex()` additionally reports external time-limit `truncated[i]` (`uint8`) and pre-reset `final_obs[i]` (`ObsDim × float32`) for Pardo et al. (2018) value bootstrapping.
 
 ## License
 
