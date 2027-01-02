@@ -2447,11 +2447,48 @@ proc initClientGpu(cfg: ClientConfig; session: var NetSession;
     return false
   result = true
 
+proc cGetenv(name: cstring): nil cstring {.importc: "getenv", header: "<stdlib.h>".}
+
+proc bundledDataDir(): string =
+  result = ""
+  let raw = cGetenv("TANK3D_DATA_DIR")
+  if raw != nil:
+    result = $raw
+
+proc fileReadable(path: string): bool =
+  if path.len == 0: return false
+  var f: File = default(File)
+  if open(f, path, fmRead):
+    f.close()
+    return true
+  result = false
+
+proc shaderDirReady(dir: string): bool =
+  fileReadable(dir & "/terrain.vert.spv") or
+    fileReadable(dir & "/terrain.vert.msl") or
+    fileReadable(dir & "/terrain.vert.dxil")
+
+proc resolveBundledFile(path, baseDir: string): string =
+  if path.len == 0 or baseDir.len == 0 or fileReadable(path):
+    return path
+  let cand = baseDir & "/" & path
+  if fileReadable(cand): cand else: path
+
+proc resolveBundledPaths*(cfg: var ClientConfig) =
+  let baseDir = bundledDataDir()
+  if baseDir.len == 0: return
+  cfg.weightsPath = resolveBundledFile(cfg.weightsPath, baseDir)
+  cfg.modelPath = resolveBundledFile(cfg.modelPath, baseDir)
+  if not shaderDirReady(cfg.shaderDir):
+    let cand = baseDir & "/" & cfg.shaderDir
+    if shaderDirReady(cand): cfg.shaderDir = cand
+
 proc main() =
   var cfg = parseCliArgs()
   if cfg.cliError.len > 0:
     stderr.writeLine("ERROR: " & cfg.cliError)
     quit(1)
+  resolveBundledPaths(cfg)
   let pol = loadPpoPolicy(cfg.weightsPath)
   let fallbackBot = initScriptedBot()
   logLoadedPolicy(cfg, pol)

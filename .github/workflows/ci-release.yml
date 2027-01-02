@@ -32,6 +32,7 @@ jobs:
       short_sha: ${{ steps.meta.outputs.short_sha }}
       archive: ${{ steps.meta.outputs.archive }}
       shafile: ${{ steps.meta.outputs.shafile }}
+      singlefile: ${{ steps.meta.outputs.singlefile }}
       core_hash: ${{ steps.cross-os.outputs.core_hash }}
       client_hash: ${{ steps.cross-os.outputs.client_hash }}
       client_field_hash: ${{ steps.cross-os.outputs.client_field_hash }}
@@ -49,6 +50,7 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "archive=${PKG_NAME}.tar.gz" >> "$GITHUB_OUTPUT"
           echo "shafile=${PKG_NAME}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+          echo "singlefile=${PKG_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Install system build & runtime packages
         run: |
@@ -200,6 +202,8 @@ jobs:
           path: |
             build/dist/${{ steps.meta.outputs.archive }}
             build/dist/${{ steps.meta.outputs.shafile }}
+            build/dist/${{ steps.meta.outputs.singlefile }}
+            build/dist/${{ steps.meta.outputs.singlefile }}.sha256
             build/dist/play.html
             build/dist/duel-ppo-race.mp4
           retention-days: 7
@@ -655,18 +659,21 @@ jobs:
           TAG: ${{ needs.build-linux.outputs.tag }}
           SHORT_SHA: ${{ needs.build-linux.outputs.short_sha }}
           LINUX_ARCHIVE: ${{ needs.build-linux.outputs.archive }}
+          LINUX_SINGLEFILE: ${{ needs.build-linux.outputs.singlefile }}
           MACOS_ARCHIVE: ${{ needs.build-macos.outputs.archive }}
           WIN_ARCHIVE: ${{ needs.build-windows.outputs.archive }}
         run: |
           ls -la dist
-          (cd dist && sha256sum "$LINUX_ARCHIVE" "$MACOS_ARCHIVE" "$WIN_ARCHIVE" play.html duel-ppo-race.mp4 > SHA256SUMS.txt)
+          chmod +x "dist/${LINUX_SINGLEFILE}"
+          (cd dist && sha256sum "$LINUX_SINGLEFILE" "$LINUX_ARCHIVE" "$MACOS_ARCHIVE" "$WIN_ARCHIVE" play.html duel-ppo-race.mp4 > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
           cat << EOF > release_notes.md
           Automated cross-platform release for green \`main\` commit \`${GITHUB_SHA}\`.
 
           ### Included Assets
-          - **\`${LINUX_ARCHIVE}\`** — Portable Linux \`x86_64\` (Vulkan SPIR-V, \`\$ORIGIN/lib\` RPATH bundling \`libSDL3.so.0\` + \`libenet.so.7\`, \`libtank3d_env.so\`)
+          - **\`${LINUX_SINGLEFILE}\`** — **Single-file clickable Linux \`x86_64\` ELF executable** (zero FUSE / zero extraction needed; stub links only \`libc.so.6\`, embeds \`tank_client_full\` + \`libSDL3.so.0\` + \`libenet.so.7\` + SPIR-V shaders + glTF 2.0 tank + PPO weights; just \`chmod +x ${LINUX_SINGLEFILE}\` and run or double-click from anywhere!)
+          - **\`${LINUX_ARCHIVE}\`** — Portable Linux \`x86_64\` tarball (all 4 client tiers, \`enet_rollback\`, \`\$ORIGIN/lib\` RPATH bundling \`libSDL3.so.0\` + \`libenet.so.7\`, \`libtank3d_env.so\`)
           - **\`${MACOS_ARCHIVE}\`** — Portable macOS \`arm64\` Apple Silicon (Metal MSL + SPIR-V, \`@executable_path/lib\` bundling \`libSDL3.dylib\` + \`libenet.dylib\`)
           - **\`${WIN_ARCHIVE}\`** — Portable Windows \`x86_64\` (Direct3D 12 DXIL + Vulkan SPIR-V, bundling \`SDL3.dll\` + \`libenet\` + MinGW runtime DLLs)
           - **\`play.html\`** — Zero-dependency standalone 3D WebGL human-vs-PPO browser racer
@@ -682,13 +689,14 @@ jobs:
             - \`enet_rollback\`, \`wan_test\` WAN rollback matrix & desync detector, headless native \`tank_client_full\` run, live 2-peer loopback ENet host/join parity (\`tank_client\` + \`tank_client_full\` audio dedup), room-code auth rejection, \`.rep\` deterministic replay, and cross-OS simulation hash probe (\`test_cross_os_hash\`)
           - **Linux x86_64**:
             - C-ABI RL shared library (\`libtank3d_env.so\`), \`test-vec-env\` (C + Python ABI tests), \`make bench\` + \`make test-ctypes-env\` (ctypes seeded auto-reset parity), OpenBLAS PPO benchmark, self-play \`Hid=256\` PPO \`--eval-only\`
-            - Wave 1 (SDL3 ABI, glTF parser, client safety) & Wave 2 (rollback, WAN, replay, event reconciliation) suites
+            - Waves 1, 2, 4, 5, and 6 suites + isolated single-file ELF verification (cold/warm extract, isolated \`Downloads\` path, Vulkan+glTF offscreen capture, corruption guard)
             - Validated 1280×720 offscreen Vulkan \`SDL_gpu\` + Dear ImGui capture (\`scripts/verify_ppm.py\`) & 450-frame 720p H.264 DR-PPO duel video render
           - **macOS arm64 & Windows x86_64 offscreen GPU probe**:
             - Runs \`tank_client_full --headless-shot\` + \`scripts/verify_ppm.py\` whenever the hosted runner exposes a Metal / D3D12 (WARP) device; otherwise logs the runner GPU limitation while enforcing all headless native client, audio dedup, and ENet/WAN/replay gates.
           EOF
 
           gh release create "$TAG" \
+            "dist/${LINUX_SINGLEFILE}" \
             "dist/${LINUX_ARCHIVE}" \
             "dist/${MACOS_ARCHIVE}" \
             "dist/${WIN_ARCHIVE}" \

@@ -309,6 +309,7 @@ EOF
 
 TARBALL="$DIST_DIR/${PKG_NAME}.tar.gz"
 tar -C "$DIST_DIR" -czf "$TARBALL" "$PKG_NAME"
+rm -rf "$STAGE"
 (cd "$DIST_DIR" && sha256sum "$(basename "$TARBALL")" > "${PKG_NAME}.tar.gz.sha256")
 
 # Extract tarball into a fresh temporary directory and verify end-to-end
@@ -317,4 +318,9 @@ trap 'rm -rf "$VERIFY_DIR"' EXIT
 tar -xzf "$TARBALL" -C "$VERIFY_DIR"
 verify_extracted_bundle "$VERIFY_DIR/$PKG_NAME" "$VERIFY_DIR"
 
-ls -lh "$TARBALL" "$DIST_DIR/${PKG_NAME}.tar.gz.sha256"
+# Build & self-verify standalone single-file clickable Linux x86_64 ELF binary
+SINGLE_BIN="$DIST_DIR/${PKG_NAME}"
+"$REPO_ROOT/scripts/build_linux_singlefile.sh" "$VERIFY_DIR/$PKG_NAME" "$SINGLE_BIN"
+(cd "$DIST_DIR" && sha256sum "$(basename "$SINGLE_BIN")" > "${PKG_NAME}.sha256")
+
+ls -lh "$TARBALL" "$DIST_DIR/${PKG_NAME}.tar.gz.sha256" "$SINGLE_BIN" "$DIST_DIR/${PKG_NAME}.sha256"

@@ -7,7 +7,8 @@
 A [Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation, RL trainer, and cross-platform native `SDL3` + `SDL_gpu` multiplayer client on a **2.5D multi-lap deformable soil grid** (Bekker–Wong-inspired rut carving, lateral mud berms, thixotropic multi-pass soil churning, HE cratering, and hull belly-out drag).
 
 > **Download & Play Immediately:** Every green `main` push publishes portable pre-built bundles on [**Latest Releases**](https://github.com/gavmor/nimony-tank3d-rl/releases/latest) (all 3 OSes bit-exact hash-verified in CI):
-> - **Linux `x86_64`** (`.tar.gz` — Vulkan SPIR-V, `$ORIGIN/lib` bundling `libSDL3` + `libenet`, `libtank3d_env.so`)
+> - **Linux `x86_64` Single-File Executable** (`nimony-tank3d-rl-*-linux-x86_64` — **single-file clickable ELF binary**, no extraction/FUSE needed, links only `libc.so.6`, embeds `tank_client_full` + `libSDL3` + `libenet` + shaders + glTF + PPO weights; just `chmod +x` and double-click or run from anywhere)
+> - **Linux `x86_64` Tarball** (`.tar.gz` — all 4 client tiers, `enet_rollback`, `libtank3d_env.so`, `$ORIGIN/lib` bundling `libSDL3` + `libenet`)
 > - **macOS `arm64`** (`.tar.gz` — Apple Silicon Metal MSL + SPIR-V, `@executable_path/lib` bundling `libSDL3` + `libenet`)
 > - **Windows `x86_64`** (`.zip` — Direct3D 12 DXIL + Vulkan SPIR-V, bundling `SDL3.dll` + transitive `libiconv-2.dll` + static `ENet` + MinGW runtime)
 > - **`play.html`** — Zero-dependency standalone 3D WebGL browser racer (human vs embedded Q8 PPO AI, parity-verified against Nimony)
