@@ -5,7 +5,26 @@
 # PCF shadows, Dear ImGui, VFX particles, audio dedup, and PPO2 inference.
 set -euo pipefail
 
-OUT_MP4="${1:-build/dist/duel-ppo-race.mp4}"
+OUT_MP4="build/dist/duel-ppo-race.mp4"
+EXTRA_ARGS=()
+if [ -n "${DUEL_VIDEO_ARGS:-}" ]; then
+  # Intentional word-splitting of space-separated CLI flags in DUEL_VIDEO_ARGS
+  read -r -a ENV_EXTRA_ARGS <<< "$DUEL_VIDEO_ARGS"
+  EXTRA_ARGS+=("${ENV_EXTRA_ARGS[@]}")
+fi
+if [ "$#" -gt 0 ]; then
+  case "$1" in
+    --*) ;;
+    *)
+      OUT_MP4="$1"
+      shift
+      ;;
+  esac
+fi
+if [ "$#" -gt 0 ]; then
+  EXTRA_ARGS+=("$@")
+fi
+
 FRAMES="${DUEL_VIDEO_FRAMES:-450}"
 BIN="${DUEL_VIDEO_BIN:-./build/tank_client_full}"
 WEIGHTS="${DUEL_VIDEO_WEIGHTS:-assets/ppo_weights_h256_duel.bin}"
@@ -22,7 +41,8 @@ SDL_VIDEODRIVER=offscreen "$BIN" \
   --weights:"$WEIGHTS" \
   --cam:"$CAM" \
   --record-rgba:"$RAW_RGBA" \
-  --steps:"$FRAMES" 2>&1 | tee "$LOG_FILE"
+  --steps:"$FRAMES" \
+  ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} 2>&1 | tee "$LOG_FILE"
 
 # Heavy smoketest assertions on render log & raw capture
 grep -q "Loaded PPO policy: .*Hid=256" "$LOG_FILE" || { echo "FAIL: Hid=256 duel policy did not load" >&2; exit 1; }

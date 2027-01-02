@@ -9,7 +9,7 @@ layout(location = 1) in vec3 vNorm;
 layout(location = 2) in vec3 vCol;
 layout(location = 3) in float vEmissive;
 
-layout(set = 2, binding = 0) uniform sampler2D uShadowMap;
+layout(set = 2, binding = 0) uniform sampler2DShadow uShadowMap;
 
 layout(set = 3, binding = 0) uniform FragUBO {
     vec4 uCamPos;
@@ -27,12 +27,12 @@ float sampleShadow(vec3 wpos, float ndl) {
         return 1.0;
     }
     float bias = max(0.0032 * (1.0 - ndl), 0.0012);
-    vec2 texel = vec2(1.0 / 1024.0);
+    vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));
+    float refDepth = proj.z - bias;
     float lit = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
-            float d = texture(uShadowMap, uv + vec2(x, y) * texel).r;
-            lit += (proj.z - bias <= d) ? 1.0 : 0.0;
+            lit += textureLod(uShadowMap, vec3(uv + vec2(x, y) * texel, refDepth), 0.0);
         }
     }
     return mix(0.50, 1.0, lit / 9.0);

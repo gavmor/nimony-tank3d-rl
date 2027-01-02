@@ -148,6 +148,10 @@ jobs:
         run: |
           make test-wave4
 
+      - name: Run Wave 5 play.html parity, physics/soil-sweep & shadow/audio/CLI tests
+        run: |
+          make test-wave5
+
       - name: Verify glTF per-node loading, --require-gltf, PPM & CPU baseline validators
         run: |
           make test-gltf-nodes

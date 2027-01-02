@@ -303,6 +303,27 @@ test-wave4-ars:
 
 test-wave4: test-wave4-ppo test-ppo-loader test-train-ppo-py test-wave4-selfplay test-wave4-ars
 
+soil-sweep:
+	@mkdir -p build
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_soil_sweep -p:. -o:build/soil_sweep soil_sweep.nim
+	./build/soil_sweep
+
+test-play-html:
+	$(PYTHON) scripts/export_play_weights.py --check-all play.html
+	node tests/test_play_html.mjs
+
+test-wave5-physics:
+	@mkdir -p build
+	$(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave5_physics -p:. -o:build/test_wave5_physics tests/test_wave5_physics.nim
+	./build/test_wave5_physics
+
+test-wave5-graphics-audio: shaders client client-full
+	@mkdir -p build
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave5_gfx_audio -d:audio -p:. -o:build/test_wave5_graphics_audio tests/test_wave5_graphics_audio.nim
+	./build/test_wave5_graphics_audio
+
+test-wave5: test-play-html test-wave5-physics test-wave5-graphics-audio
+
 check-flmm:
 	$(PYTHON) scripts/check_flmm.py --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
 

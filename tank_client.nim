@@ -19,6 +19,9 @@
 #   ./tank_client --headless-shot:<out.ppm> -> Render offscreen Vulkan frame (no X11/Wayland needed)
 #   ./tank_client --steps:<N>               -> Advance N sim ticks before --headless-shot (default 240)
 #   ./tank_client --max-frames:<N>          -> Exit cleanly after N frames and print bit-exact WorldState hash
+#   ./tank_client --centerline              -> Start in symmetric centerline staggered formation (z=11.0)
+#   ./tank_client --soil-preset:<name>      -> Apply SoilParams preset (default|balanced|firm|deep-mud)
+#   ./tank_client --sinkage:<f> --berm:<f> --thixotropy:<f> --mud-drag:<f> --belly-drag:<f> --crater-radius:<f> --crater-depth:<f>
 #
 # Compile-time optional modules (zero runtime overhead when omitted):
 #   -d:hud    -> Dear ImGui (SDL3 + SDL_gpu3) fieldPairs auto-inspector (`make client-hud`)
@@ -46,7 +49,10 @@ when defined(audio):
 const
   WinWInit = 1280
   WinHInit = 720
-  ShadowSize = 1024'u32
+when defined(shadowSize512):
+  const ShadowSize* = 512'u32
+else:
+  const ShadowSize* = 1024'u32
 
 type
   Mat4* = array[16, float32]
@@ -678,6 +684,8 @@ proc createShadowResources(dev: ptr SDL_GPUDevice): ShadowResources =
   smpInfo.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
   smpInfo.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
   smpInfo.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
+  smpInfo.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL
+  smpInfo.enable_compare = true
   result.sampler = SDL_CreateGPUSampler(dev, addr smpInfo)
   result.ok = result.tex != nil and result.sampler != nil
 
@@ -1301,6 +1309,10 @@ type
     initCam*: CamMode
     headless*: bool
     localSlot*: int
+    centerline*: bool
+    hasSoilParams*: bool
+    soilParams*: SoilParams
+    cliError*: string
 
   ClientApp* = object
     prevWorld*: ptr ClientWorld
@@ -1342,9 +1354,86 @@ type
     hudReady*: bool
     lastTitleMs*: uint64
 
-proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
+proc soilPresetByName*(name: string; sp: var SoilParams): bool =
+  ## Resolves a named CLI SoilParams preset grounded in the #110 sweep harness (#111).
+  case name
+  of "default":
+    sp = DefaultSoilParams
+  of "balanced":
+    sp = SoilParams(
+      sinkageRate: 0.016'f32, bermRatio: 0.16'f32, thixotropy: 0.16'f32,
+      mudDragScale: 0.68'f32, bellyDragScale: 0.55'f32,
+      craterRadius: 3.0'f32, craterDepth: 0.60'f32
+    )
+  of "firm":
+    sp = SoilParams(
+      sinkageRate: 0.010'f32, bermRatio: 0.12'f32, thixotropy: 0.10'f32,
+      mudDragScale: 0.72'f32, bellyDragScale: 0.60'f32,
+      craterRadius: 2.9'f32, craterDepth: 0.55'f32
+    )
+  of "deep-mud":
+    sp = SoilParams(
+      sinkageRate: 0.030'f32, bermRatio: 0.22'f32, thixotropy: 0.26'f32,
+      mudDragScale: 1.15'f32, bellyDragScale: 1.15'f32,
+      craterRadius: 3.4'f32, craterDepth: 0.90'f32
+    )
+  else:
+    return false
   result = true
-  case arg
+
+proc parseSoilFloat(flag, raw: string; dst: var float32; err: var string): bool =
+  if raw.len == 0:
+    err = "missing float value for " & flag
+    return false
+  try:
+    let v = float32(parseFloat(raw))
+    if not isFiniteF32(v):
+      err = "non-finite float for " & flag & ": '" & raw & "'"
+      return false
+    dst = v
+    result = true
+  except:
+    err = "invalid float for " & flag & ": '" & raw & "'"
+    result = false
+
+proc parseSoilOrStartArg(cfg: var ClientConfig; arg: string): bool =
+  if arg == "--centerline":
+    cfg.centerline = true
+    return true
+  if arg.startsWith("--soil-preset:"):
+    let name = arg.substr(14)
+    if not soilPresetByName(name, cfg.soilParams):
+      cfg.cliError = "unknown --soil-preset:'" & name & "' (expected: default, balanced, firm, deep-mud)"
+    else:
+      cfg.hasSoilParams = true
+    return true
+  result = false
+
+proc parseSoilOverrideArg(cfg: var ClientConfig; arg: string): bool =
+  var ok = true
+  if arg.startsWith("--sinkage:"):
+    ok = parseSoilFloat("--sinkage", arg.substr(10), cfg.soilParams.sinkageRate, cfg.cliError)
+  elif arg.startsWith("--berm:"):
+    ok = parseSoilFloat("--berm", arg.substr(7), cfg.soilParams.bermRatio, cfg.cliError)
+  elif arg.startsWith("--thixotropy:"):
+    ok = parseSoilFloat("--thixotropy", arg.substr(13), cfg.soilParams.thixotropy, cfg.cliError)
+  elif arg.startsWith("--mud-drag:"):
+    ok = parseSoilFloat("--mud-drag", arg.substr(11), cfg.soilParams.mudDragScale, cfg.cliError)
+  elif arg.startsWith("--belly-drag:"):
+    ok = parseSoilFloat("--belly-drag", arg.substr(13), cfg.soilParams.bellyDragScale, cfg.cliError)
+  elif arg.startsWith("--crater-radius:"):
+    ok = parseSoilFloat("--crater-radius", arg.substr(16), cfg.soilParams.craterRadius, cfg.cliError)
+  elif arg.startsWith("--crater-depth:"):
+    ok = parseSoilFloat("--crater-depth", arg.substr(15), cfg.soilParams.craterDepth, cfg.cliError)
+  else:
+    return false
+  if ok:
+    cfg.hasSoilParams = true
+  result = true
+
+proc parseNetOrCamArg(cfg: var ClientConfig; args: openArray[string]; i: var int): bool =
+  result = true
+  case args[i]
   of "--vs-ai": cfg.mode = cmVsAi; cfg.explicitMode = true
   of "--spectate": cfg.mode = cmSpectate; cfg.explicitMode = true
   of "--headless": cfg.headless = true; cfg.explicitMode = true
@@ -1355,14 +1444,14 @@ proc parseNetOrCamArg(cfg: var ClientConfig; arg: string; i: var int): bool =
   of "--cam:chase": cfg.initCam = camChase
   of "--host":
     cfg.mode = cmHost; cfg.explicitMode = true
-    if i + 1 <= paramCount() and not paramStr(i + 1).startsWith("--"):
-      i += 1; cfg.port = uint16(safeParseInt(paramStr(i), 17400))
+    if i + 1 < args.len and not args[i + 1].startsWith("--"):
+      i += 1; cfg.port = uint16(safeParseInt(args[i], 17400))
   of "--join":
     cfg.mode = cmJoin; cfg.explicitMode = true
-    if i + 1 <= paramCount() and not paramStr(i + 1).startsWith("--"):
-      i += 1; cfg.hostIp = paramStr(i)
-    if i + 1 <= paramCount() and not paramStr(i + 1).startsWith("--"):
-      i += 1; cfg.port = uint16(safeParseInt(paramStr(i), 17400))
+    if i + 1 < args.len and not args[i + 1].startsWith("--"):
+      i += 1; cfg.hostIp = args[i]
+    if i + 1 < args.len and not args[i + 1].startsWith("--"):
+      i += 1; cfg.port = uint16(safeParseInt(args[i], 17400))
   else:
     result = false
 
@@ -1383,25 +1472,41 @@ proc parseValueArg(cfg: var ClientConfig; arg: string) =
   elif arg.startsWith("--steps:"): cfg.shotSteps = safeParseInt(arg.substr(8), 240)
   elif arg.startsWith("--max-frames:"): cfg.maxFrames = safeParseInt(arg.substr(13), 0)
 
-proc parseCliArgs(): ClientConfig =
+proc applySoilOverrides(cfg: var ClientConfig; args: openArray[string]) =
+  for k in 0 ..< args.len:
+    if cfg.cliError.len > 0: return
+    discard parseSoilOverrideArg(cfg, args[k])
+  if cfg.cliError.len == 0 and cfg.hasSoilParams:
+    var soilErr = ""
+    if not validateSoilParams(cfg.soilParams, soilErr):
+      cfg.cliError = soilErr
+
+proc parseCliArgsList*(args: openArray[string]): ClientConfig =
   result = ClientConfig(
     mode: cmVsAi, explicitMode: false, hostIp: "127.0.0.1", port: 17400'u16,
     roomCode: DefaultRoomCode, weightsPath: "assets/ppo_weights_h48.bin",
     shaderDir: "build/shaders", modelPath: "assets/tank.glb",
     requireGltf: false, shotPath: "", shotOnPhase: "", recordPath: "",
     recordRepPath: "", playRepPath: "", inputDelay: 0,
-    cdTicksOverride: 0, shotSteps: 240, maxFrames: 0, initCam: camChase
+    cdTicksOverride: 0, shotSteps: 240, maxFrames: 0, initCam: camChase,
+    centerline: false, hasSoilParams: false, soilParams: DefaultSoilParams, cliError: ""
   )
-  var i = 1
-  while i <= paramCount():
-    let arg = paramStr(i)
-    if not parseNetOrCamArg(result, arg, i):
-      parseValueArg(result, arg)
+  var i = 0
+  while i < args.len and result.cliError.len == 0:
+    if not parseNetOrCamArg(result, args, i) and not parseSoilOrStartArg(result, args[i]):
+      parseValueArg(result, args[i])
     i += 1
+  applySoilOverrides(result, args)
   if result.shotPath.len > 0 or result.recordPath.len > 0 or result.maxFrames > 0:
     result.headless = true
   if result.headless: result.explicitMode = true
   result.localSlot = if result.mode == cmJoin: 1 else: 0
+
+proc parseCliArgs(): ClientConfig =
+  var args: seq[string] = @[]
+  for i in 1 .. paramCount():
+    args.add(paramStr(i))
+  parseCliArgsList(args)
 
 func cdTicksFor(cfg: ClientConfig): int32 =
   if cfg.cdTicksOverride > 0: int32(cfg.cdTicksOverride)
@@ -1455,7 +1560,9 @@ proc initClientApp*(cfg: ClientConfig): ClientApp =
   let localInps = cast[ptr UncheckedArray[NetInput]](alloc0(sizeof(NetInput) * MaxFramesBuf))
   let remoteInps = cast[ptr UncheckedArray[NetInput]](alloc0(sizeof(NetInput) * MaxFramesBuf))
   let remoteKnown = cast[ptr UncheckedArray[uint8]](alloc0(MaxFramesBuf))
-  initClientWorld(world[], 0'i32)
+  initClientWorld(world[], 0'i32, cfg.centerline)
+  if cfg.hasSoilParams:
+    world.soilParams = cfg.soilParams
   copyWorld(prevWorld[], world[])
   copyWorld(ring[0], world[])
   result = ClientApp(
@@ -1464,13 +1571,13 @@ proc initClientApp*(cfg: ClientConfig): ClientApp =
     audioQ: default(AudioQueue),
     visualErr: [v3(0.0'f32, 0.0'f32, 0.0'f32), v3(0.0'f32, 0.0'f32, 0.0'f32)],
     tuning: HudTuning(chaseDist: 13.5'f32, orbitPitch: 0.36'f32, smoothingRate: 14.0'f32,
-                      mouseSteer: false, yawAssist: false, centerlineStart: false, twinStick: false),
+                      mouseSteer: false, yawAssist: false, centerlineStart: cfg.centerline, twinStick: false),
     telem: default(HudTelemetry),
     menuBufs: initHudMenuBufs(cfg.hostIp, $cfg.port, cfg.roomCode),
     hudActions: default(HudActions),
     wan: initWanSync(int32(cfg.inputDelay)),
     vfx: initVfxSystem(),
-    repFrames: @[], repMode: false, worldSeed: 0'i32, worldCenterlineStart: false,
+    repFrames: @[], repMode: false, worldSeed: 0'i32, worldCenterlineStart: cfg.centerline,
     camMode: cfg.initCam, orbitYawOff: 0.0'f32,
     overYaw: -1.42'f32, overPitch: 0.80'f32, overDist: 52.0'f32, dragging: false,
     aimWorld: v3(44.0'f32, 2.0'f32, 11.5'f32), lastVp: mat4Ident(),
@@ -2029,7 +2136,7 @@ proc stepSimTick*(cfg: var ClientConfig; app: var ClientApp; sched: var TickSche
   let prevPhase = session.phase
   stepScheduler(sched)
   if prevPhase == npCountdown and session.phase == npActive:
-    resetMatchWorld(app, keepSoilParams = false, audioPtr, padPtr)
+    resetMatchWorld(app, keepSoilParams = true, audioPtr, padPtr)
   case session.phase
   of npMenu, npWaitingForPeer, npConnecting, npCountdown:
     app.wasGameplayPhase = false
@@ -2342,6 +2449,9 @@ proc initClientGpu(cfg: ClientConfig; session: var NetSession;
 
 proc main() =
   var cfg = parseCliArgs()
+  if cfg.cliError.len > 0:
+    stderr.writeLine("ERROR: " & cfg.cliError)
+    quit(1)
   let pol = loadPpoPolicy(cfg.weightsPath)
   let fallbackBot = initScriptedBot()
   logLoadedPolicy(cfg, pol)

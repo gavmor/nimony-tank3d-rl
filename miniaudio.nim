@@ -21,12 +21,19 @@ import std / math
 import tank3d_core
 import client_sim
 
+func ctfeSqrt(x: float32): float32 =
+  if x <= 0.0'f32: return 0.0'f32
+  result = x
+  for _ in 0 ..< 16:
+    result = 0.5'f32 * (result + x / result)
+
 const
   ArenaW* = Meters(float32(GridW) * CellSize)
   ArenaD* = Meters(float32(GridD) * CellSize)
+  ArenaDiag* = Meters(ctfeSqrt(toF32(ArenaW) * toF32(ArenaW) + toF32(ArenaD) * toF32(ArenaD)))
   AudioOutputRate* = 48000'u32
   AudioMinDist* = Meters(6.0'f32)
-  AudioMaxDist* = ArenaW  # Automatically scales if 64x48m terrain grid is resized
+  AudioMaxDist* = ArenaDiag  # Full 64x48m arena diagonal (80m); scales if terrain grid is resized
 
 when not (AudioMinDist > Meters(0.0'f32) and AudioMinDist < AudioMaxDist):
   {.error: "Invalid audio rolloff: require 0 < AudioMinDist < AudioMaxDist".}
