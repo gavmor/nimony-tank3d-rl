@@ -83,6 +83,29 @@ void tank3d_step(void* handle,
                  uint8_t* done_out,
                  float* info_out);
 
+// Extended auto-reset step exposing external time-limit truncation (#28).
+// Because remaining episode time is omitted from ObsDim=21, reaching
+// EpisodeSteps (1260) without completing or flipping is an external truncation
+// rather than an intrinsic terminal state. Precedence on a coinciding step:
+//   completion / flip (true termination: trunc_out[i]==0, zero bootstrap)
+//   > time limit (external truncation: trunc_out[i]==1, bootstrap from
+//     V(final_obs_out[i]) and cut the GAE trace across the auto-reset).
+// Identical physics, auto-reset, and required buffers to tank3d_step(), plus:
+//   trunc_out     : N uint8_t (optional, may be NULL) — 1 on time-limit
+//                   truncation, 0 otherwise.
+//   final_obs_out : N * tank3d_obs_dim() floats (optional, may be NULL) —
+//                   populated with the pre-reset final observation when
+//                   trunc_out[i] == 1; untouched otherwise.
+// Safe no-op if handle or any required buffer (actions_in..info_out) is NULL.
+void tank3d_step_ex(void* handle,
+                    const float* actions_in,
+                    float* obs_out,
+                    float* rew_out,
+                    uint8_t* done_out,
+                    float* info_out,
+                    uint8_t* trunc_out,
+                    float* final_obs_out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -101,6 +101,8 @@ type
     reward*: float32
     done*: bool
     finished*: bool
+    truncated*: bool
+    flipped*: bool
     epReturn*: float32
     gatesCleared*: int32
     maxRut*: float32
@@ -582,41 +584,51 @@ proc resetSlot*(e: var EnvSlot) =
   e.carvedTotal = 0.0'f32
   e.maxRut = 0.0'f32
 
-proc stepSlot*(e: var EnvSlot; lCmd, rCmd: float32): StepOutcome =
+proc evalStepOutcome(e: var EnvSlot; lCmd, rCmd: float32): StepOutcome =
+  # Time-limit semantics (#28): EpisodeSteps is an external truncation because
+  # remaining time is omitted from ObsDim=21. Precedence when coinciding on
+  # step EpisodeSteps: completion/flip (true termination, truncated=false,
+  # zero bootstrap) > time limit (external truncation, truncated=true).
   stepTank3D(e.grid, e.tank, lCmd, rCmd, e.carvedTotal, e.maxRut)
   e.stepCount += 1'i32
-
   let dist = distToCheckpoint(e.tank.pos, e.gateIdx)
   var rew = (e.prevDist - dist) * 3.2'f32
   e.prevDist = dist
-
   if e.tank.bellyDrag > 0.04'f32:
     rew -= e.tank.bellyDrag * 0.7'f32
-
-  var done = false
   var finished = false
   if dist < GateRadius:
     e.gateIdx += 1'i32
     rew += 55.0'f32
     if int(e.gateIdx) >= TotalGates:
       rew += 300.0'f32 + float32(EpisodeSteps - int(e.stepCount)) * 1.1'f32
-      done = true
       finished = true
     else:
       e.prevDist = distToCheckpoint(e.tank.pos, e.gateIdx)
-
-  if e.tank.flipped:
+  let flipped = e.tank.flipped
+  if flipped:
     rew -= 150.0'f32
-    done = true
-
-  if int(e.stepCount) >= EpisodeSteps:
-    done = true
-
+  let terminated = finished or flipped
+  let truncated = (not terminated) and (int(e.stepCount) >= EpisodeSteps)
+  let done = terminated or truncated
   e.epReturn += rew
-  result = StepOutcome(
-    reward: rew, done: done, finished: finished,
-    epReturn: e.epReturn, gatesCleared: e.gateIdx,
+  StepOutcome(
+    reward: rew, done: done, finished: finished, truncated: truncated,
+    flipped: flipped, epReturn: e.epReturn, gatesCleared: e.gateIdx,
     maxRut: e.maxRut, epSteps: e.stepCount
   )
-  if done:
+
+proc stepSlot*(e: var EnvSlot; lCmd, rCmd: float32): StepOutcome =
+  result = evalStepOutcome(e, lCmd, rCmd)
+  if result.done:
+    resetSlot(e)
+
+proc stepSlotCapture*(e: var EnvSlot; lCmd, rCmd: float32;
+                      finalObs: var array[ObsDim, float32]): StepOutcome =
+  ## Auto-reset step that captures the pre-reset final observation when
+  ## `result.truncated` is true (external time-limit truncation).
+  result = evalStepOutcome(e, lCmd, rCmd)
+  if result.truncated:
+    finalObs = buildObsArray(e)
+  if result.done:
     resetSlot(e)

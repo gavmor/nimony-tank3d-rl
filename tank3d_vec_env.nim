@@ -26,11 +26,8 @@ proc writeObsPtr(e: EnvSlot; dst: ptr UncheckedArray[cfloat]; baseOff: int) {.in
   for k in 0 ..< ObsDim:
     dst[baseOff + k] = cfloat(o[k])
 
-proc stepOneSlot(e: var EnvSlot; acts, obsArr, rews, infos: ptr UncheckedArray[cfloat];
-                 dones: ptr UncheckedArray[uint8]; i: int) {.inline.} =
-  let lCmd = sanitizeAction(float32(acts[i * ActDim + 0]))
-  let rCmd = sanitizeAction(float32(acts[i * ActDim + 1]))
-  let res = stepSlot(e, lCmd, rCmd)
+proc writeStepResult(res: StepOutcome; rews, infos: ptr UncheckedArray[cfloat];
+                     dones: ptr UncheckedArray[uint8]; i: int) {.inline.} =
   rews[i] = cfloat(res.reward)
   dones[i] = if res.done: 1'u8 else: 0'u8
   let infoOff = i * InfoDim
@@ -44,6 +41,31 @@ proc stepOneSlot(e: var EnvSlot; acts, obsArr, rews, infos: ptr UncheckedArray[c
     infos[infoOff + 1] = 0.0'f32
     infos[infoOff + 2] = 0.0'f32
     infos[infoOff + 3] = 0.0'f32
+
+proc stepOneSlot(e: var EnvSlot; acts, obsArr, rews, infos: ptr UncheckedArray[cfloat];
+                 dones: ptr UncheckedArray[uint8]; i: int) {.inline.} =
+  let lCmd = sanitizeAction(float32(acts[i * ActDim + 0]))
+  let rCmd = sanitizeAction(float32(acts[i * ActDim + 1]))
+  let res = stepSlot(e, lCmd, rCmd)
+  writeStepResult(res, rews, infos, dones, i)
+  writeObsPtr(e, obsArr, i * ObsDim)
+
+proc stepOneSlotEx(e: var EnvSlot; acts, obsArr, rews, infos: ptr UncheckedArray[cfloat];
+                   dones: ptr UncheckedArray[uint8];
+                   truncOut: nil ptr uint8; finalObsOut: nil ptr cfloat; i: int) {.inline.} =
+  let lCmd = sanitizeAction(float32(acts[i * ActDim + 0]))
+  let rCmd = sanitizeAction(float32(acts[i * ActDim + 1]))
+  var finalObs = default(array[ObsDim, float32])
+  let res = stepSlotCapture(e, lCmd, rCmd, finalObs)
+  writeStepResult(res, rews, infos, dones, i)
+  if truncOut != nil:
+    let truncs = cast[ptr UncheckedArray[uint8]](truncOut)
+    truncs[i] = if res.truncated: 1'u8 else: 0'u8
+  if res.truncated and finalObsOut != nil:
+    let fobs = cast[ptr UncheckedArray[cfloat]](finalObsOut)
+    let baseOff = i * ObsDim
+    for k in 0 ..< ObsDim:
+      fobs[baseOff + k] = cfloat(finalObs[k])
   writeObsPtr(e, obsArr, i * ObsDim)
 
 proc tank3d_obs_dim*(): cint {.exportc: "tank3d_obs_dim", cdecl.} =
@@ -106,3 +128,23 @@ proc tank3d_step*(handle: nil pointer;
   let infos = cast[ptr UncheckedArray[cfloat]](infoOut)
   for i in `||<`(0, n, workload = CpuBound):
     stepOneSlot(envs[i], acts, obsArr, rews, infos, dones, i)
+
+proc tank3d_step_ex*(handle: nil pointer;
+                     actionsIn: nil ptr cfloat;
+                     obsOut: nil ptr cfloat;
+                     rewOut: nil ptr cfloat;
+                     doneOut: nil ptr uint8;
+                     infoOut: nil ptr cfloat;
+                     truncOut: nil ptr uint8;
+                     finalObsOut: nil ptr cfloat) {.exportc: "tank3d_step_ex", cdecl.} =
+  if anyStepArgNil(handle, actionsIn, obsOut, rewOut, doneOut, infoOut): return
+  let batch = cast[ptr VecEnvBatch](handle)
+  let n = int(batch.numEnvs)
+  let envs = batch.envs
+  let acts = cast[ptr UncheckedArray[cfloat]](actionsIn)
+  let obsArr = cast[ptr UncheckedArray[cfloat]](obsOut)
+  let rews = cast[ptr UncheckedArray[cfloat]](rewOut)
+  let dones = cast[ptr UncheckedArray[uint8]](doneOut)
+  let infos = cast[ptr UncheckedArray[cfloat]](infoOut)
+  for i in `||<`(0, n, workload = CpuBound):
+    stepOneSlotEx(envs[i], acts, obsArr, rews, infos, dones, truncOut, finalObsOut, i)

@@ -72,6 +72,18 @@ def _load_lib(lib_path: str | os.PathLike[str] | None = None) -> ctypes.CDLL:
         c_f32_p,
     ]
     lib.tank3d_step.restype = None
+
+    lib.tank3d_step_ex.argtypes = [
+        ctypes.c_void_p,
+        c_f32_p,
+        c_f32_p,
+        c_f32_p,
+        c_u8_p,
+        c_f32_p,
+        c_u8_p,
+        c_f32_p,
+    ]
+    lib.tank3d_step_ex.restype = None
     return lib
 
 
@@ -184,29 +196,41 @@ class Tank3DVecEnv:
                 self.rew_buf = self._torch.empty((self.num_envs,), dtype=self._torch.float32)
                 self.done_buf = self._torch.empty((self.num_envs,), dtype=self._torch.uint8)
                 self.info_buf = self._torch.empty((self.num_envs, self.info_dim), dtype=self._torch.float32)
+                self.trunc_buf = self._torch.empty((self.num_envs,), dtype=self._torch.uint8)
+                self.final_obs_buf = self._torch.empty((self.num_envs, self.obs_dim), dtype=self._torch.float32)
                 self._obs_ptr = ctypes.cast(self.obs_buf.data_ptr(), c_f32_p)
                 self._rew_ptr = ctypes.cast(self.rew_buf.data_ptr(), c_f32_p)
                 self._done_ptr = ctypes.cast(self.done_buf.data_ptr(), c_u8_p)
                 self._info_ptr = ctypes.cast(self.info_buf.data_ptr(), c_f32_p)
+                self._trunc_ptr = ctypes.cast(self.trunc_buf.data_ptr(), c_u8_p)
+                self._final_obs_ptr = ctypes.cast(self.final_obs_buf.data_ptr(), c_f32_p)
             elif backend == "numpy":
                 self._np = _backend_mod
                 self.obs_buf = self._np.empty((self.num_envs, self.obs_dim), dtype=self._np.float32)
                 self.rew_buf = self._np.empty((self.num_envs,), dtype=self._np.float32)
                 self.done_buf = self._np.empty((self.num_envs,), dtype=self._np.uint8)
                 self.info_buf = self._np.empty((self.num_envs, self.info_dim), dtype=self._np.float32)
+                self.trunc_buf = self._np.empty((self.num_envs,), dtype=self._np.uint8)
+                self.final_obs_buf = self._np.empty((self.num_envs, self.obs_dim), dtype=self._np.float32)
                 self._obs_ptr = self.obs_buf.ctypes.data_as(c_f32_p)
                 self._rew_ptr = self.rew_buf.ctypes.data_as(c_f32_p)
                 self._done_ptr = self.done_buf.ctypes.data_as(c_u8_p)
                 self._info_ptr = self.info_buf.ctypes.data_as(c_f32_p)
+                self._trunc_ptr = self.trunc_buf.ctypes.data_as(c_u8_p)
+                self._final_obs_ptr = self.final_obs_buf.ctypes.data_as(c_f32_p)
             else:
                 self.obs_buf = (ctypes.c_float * (self.num_envs * self.obs_dim))()
                 self.rew_buf = (ctypes.c_float * self.num_envs)()
                 self.done_buf = (ctypes.c_uint8 * self.num_envs)()
                 self.info_buf = (ctypes.c_float * (self.num_envs * self.info_dim))()
+                self.trunc_buf = (ctypes.c_uint8 * self.num_envs)()
+                self.final_obs_buf = (ctypes.c_float * (self.num_envs * self.obs_dim))()
                 self._obs_ptr = self.obs_buf
                 self._rew_ptr = self.rew_buf
                 self._done_ptr = self.done_buf
                 self._info_ptr = self.info_buf
+                self._trunc_ptr = self.trunc_buf
+                self._final_obs_ptr = self.final_obs_buf
         except Exception:
             self.close()
             raise
@@ -283,6 +307,32 @@ class Tank3DVecEnv:
             self._info_ptr,
         )
         return self.obs_buf, self.rew_buf, self.done_buf, self.info_buf
+
+    def step_ex(self, actions: Any) -> tuple[Any, Any, Any, Any, Any, Any]:
+        """Step all environments and expose external time-limit truncation & pre-reset final_obs (#28)."""
+        if self._handle is None:
+            raise RuntimeError("Tank3DVecEnv is closed")
+        if not self._is_reset:
+            raise RuntimeError("Tank3DVecEnv.reset() must be called before step_ex()")
+        _keepalive, act_ptr = self._prepare_action_ptr(actions)
+        self.lib.tank3d_step_ex(
+            self._handle,
+            act_ptr,
+            self._obs_ptr,
+            self._rew_ptr,
+            self._done_ptr,
+            self._info_ptr,
+            self._trunc_ptr,
+            self._final_obs_ptr,
+        )
+        return (
+            self.obs_buf,
+            self.rew_buf,
+            self.done_buf,
+            self.info_buf,
+            self.trunc_buf,
+            self.final_obs_buf,
+        )
 
     def close(self) -> None:
         if getattr(self, "_handle", None):
