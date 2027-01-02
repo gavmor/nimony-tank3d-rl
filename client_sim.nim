@@ -350,11 +350,8 @@ proc initClientWorld*(w: var ClientWorld; domainRand: int32; centerlineStart: bo
     w.turretPitch[i] = 0.04'f32
 
 proc buildObsForTank*(w: ClientWorld; idx: int): array[ObsDim, float32] =
-  var slot = default(EnvSlot)
-  slot.grid = w.grid
-  slot.tank = w.tanks[idx]
-  slot.gateIdx = w.gateIdx[idx]
-  result = buildObsArray(slot)
+  ## Zero-copy observation projection (#45): avoids 96 KiB EnvSlot stack memset + SoilGrid memcpy.
+  result = buildObsCore(w.grid, w.tanks[idx], w.gateIdx[idx])
 
 proc blastCrater*(w: var ClientWorld; wx, wz: float32) =
   deterministicSim:

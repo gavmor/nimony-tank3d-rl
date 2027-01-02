@@ -492,7 +492,7 @@ proc checkpointDirDist(pos: Vec3; gateIdx: int;
   let inv = if distOut > 1e-4'f32: 1.0'f32 / distOut else: 0.0'f32
   dirOut = v3(gx * inv, 0.0'f32, gz * inv)
 
-proc fillSoilLookaheadObs(e: EnvSlot; fwd: Vec3; obs: var array[ObsDim, float32]) =
+proc fillSoilLookaheadObs(g: SoilGrid; pos: Vec3; fwd: Vec3; obs: var array[ObsDim, float32]) =
   var hfx = fwd.x
   var hfz = fwd.z
   let hfl = float32(sqrt(float64(hfx * hfx + hfz * hfz)))
@@ -506,48 +506,52 @@ proc fillSoilLookaheadObs(e: EnvSlot; fwd: Vec3; obs: var array[ObsDim, float32]
   let hrz = hfx
 
   var baseH, baseS, baseR = 0.0'f32
-  sampleSoilObs(e.grid, e.tank.pos.x, e.tank.pos.z, baseH, baseS, baseR)
+  sampleSoilObs(g, pos.x, pos.z, baseH, baseS, baseR)
 
   let latOffs: array[3, float32] = [-4.2'f32, 0.0'f32, 4.2'f32]
   for j in 0 ..< 3:
     var sh, ss, sr = 0.0'f32
-    let px1 = e.tank.pos.x + hfx * 6.5'f32 + hrx * latOffs[j]
-    let pz1 = e.tank.pos.z + hfz * 6.5'f32 + hrz * latOffs[j]
-    sampleSoilObs(e.grid, px1, pz1, sh, ss, sr)
+    let px1 = pos.x + hfx * 6.5'f32 + hrx * latOffs[j]
+    let pz1 = pos.z + hfz * 6.5'f32 + hrz * latOffs[j]
+    sampleSoilObs(g, px1, pz1, sh, ss, sr)
     obs[11 + j] = ss
     obs[14 + j] = clampF(sr * 1.6'f32, 0.0'f32, 2.0'f32)
 
-    let px2 = e.tank.pos.x + hfx * 11.5'f32 + hrx * (latOffs[j] * 1.35'f32)
-    let pz2 = e.tank.pos.z + hfz * 11.5'f32 + hrz * (latOffs[j] * 1.35'f32)
-    sampleSoilObs(e.grid, px2, pz2, sh, ss, sr)
+    let px2 = pos.x + hfx * 11.5'f32 + hrx * (latOffs[j] * 1.35'f32)
+    let pz2 = pos.z + hfz * 11.5'f32 + hrz * (latOffs[j] * 1.35'f32)
+    sampleSoilObs(g, px2, pz2, sh, ss, sr)
     obs[17 + j] = clampF((sh - baseH) * 0.45'f32, -2.0'f32, 2.0'f32)
 
-proc buildObsArray*(e: EnvSlot): array[ObsDim, float32] =
+proc buildObsCore*(g: SoilGrid; t: Tank3D; gateIdx: int32): array[ObsDim, float32] =
+  ## Zero-copy observation builder accepting read-only SoilGrid/Tank3D directly (#45).
   result = default(array[ObsDim, float32])
-  let fwd = rotVec(e.tank.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
-  let up = rotVec(e.tank.q, v3(0.0'f32, 1.0'f32, 0.0'f32))
-  let right = rotVec(e.tank.q, v3(0.0'f32, 0.0'f32, 1.0'f32))
+  let fwd = rotVec(t.q, v3(1.0'f32, 0.0'f32, 0.0'f32))
+  let up = rotVec(t.q, v3(0.0'f32, 1.0'f32, 0.0'f32))
+  let right = rotVec(t.q, v3(0.0'f32, 0.0'f32, 1.0'f32))
 
   var dir0 = v3(0.0'f32, 0.0'f32, 0.0'f32)
   var dir1 = v3(0.0'f32, 0.0'f32, 0.0'f32)
   var d0, d1 = 0.0'f32
-  checkpointDirDist(e.tank.pos, int(e.gateIdx), dir0, d0)
-  checkpointDirDist(e.tank.pos, int(e.gateIdx) + 1, dir1, d1)
+  checkpointDirDist(t.pos, int(gateIdx), dir0, d0)
+  checkpointDirDist(t.pos, int(gateIdx) + 1, dir1, d1)
 
-  result[0] = clampF(dot(e.tank.vel, fwd) / 11.0'f32, -2.0'f32, 2.0'f32)
-  result[1] = clampF(dot(e.tank.vel, right) / 6.0'f32, -2.0'f32, 2.0'f32)
-  result[2] = clampF(dot(e.tank.vel, up) / 6.0'f32, -2.0'f32, 2.0'f32)
+  result[0] = clampF(dot(t.vel, fwd) / 11.0'f32, -2.0'f32, 2.0'f32)
+  result[1] = clampF(dot(t.vel, right) / 6.0'f32, -2.0'f32, 2.0'f32)
+  result[2] = clampF(dot(t.vel, up) / 6.0'f32, -2.0'f32, 2.0'f32)
   result[3] = fwd.y
   result[4] = right.y
-  result[5] = clampF(dot(e.tank.angVel, up) / 2.2'f32, -2.0'f32, 2.0'f32)
+  result[5] = clampF(dot(t.angVel, up) / 2.2'f32, -2.0'f32, 2.0'f32)
   result[6] = dot(dir0, fwd)
   result[7] = dot(dir0, right)
   result[8] = clampF(d0 / 35.0'f32, 0.0'f32, 1.5'f32)
   result[9] = dot(dir1, fwd)
   result[10] = dot(dir1, right)
 
-  fillSoilLookaheadObs(e, fwd, result)
-  result[20] = clampF(e.tank.bellyDrag * 2.0'f32, 0.0'f32, 2.0'f32)
+  fillSoilLookaheadObs(g, t.pos, fwd, result)
+  result[20] = clampF(t.bellyDrag * 2.0'f32, 0.0'f32, 2.0'f32)
+
+proc buildObsArray*(e: EnvSlot): array[ObsDim, float32] =
+  result = buildObsCore(e.grid, e.tank, e.gateIdx)
 
 func distToCheckpoint(pos: Vec3; gateIdx: int32): float32 {.inline.} =
   let cp = int(gateIdx) mod NumCps
