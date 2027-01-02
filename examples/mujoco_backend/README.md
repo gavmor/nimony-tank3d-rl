@@ -1,4 +1,4 @@
-# MuJoCo 4.2.0 Backend Proof-of-Concept (`examples/mujoco_backend/`)
+# MuJoCo 4.2.0 Standalone C-API Proof-of-Concept (`examples/mujoco_backend/`)
 
 This example demonstrates calling **MuJoCo 4.2.0's native C API** directly from Nimony 6.0.0 (**88 LOC** pure `importc` in `mujoco.nim`, **0 lines of C shim**) with:
 
@@ -7,7 +7,12 @@ This example demonstrates calling **MuJoCo 4.2.0's native C API** directly from 
 - Bit-exact rollback snapshots via `mj_getState(mjSTATE_INTEGRATION)` + `memcpy(hfield_data)` (**`0.195 µs`**, **25× faster** than `mj_copyData`)
 - `<size memory="512K"/>` in `tank_terrain.xml` to avoid MuJoCo's `14.0 MiB`/env default `narena` allocation across 64 workers
 
-> **Why this lives in `examples/` instead of `main`:** For pure tracked-tank RL training and tight rollback budgets, our custom flat-struct Bekker–Wong solver (`tank3d_core.nim`) runs **~23× faster** (`3.17M–3.43M` vs. `139k` env-steps/sec) with zero binary tarball dependencies. Use this MuJoCo backend when you need general-purpose articulated rigid-body contacts (colliding turrets, trailers, destructible debris, ragdolls).
+> **Scope & Backend Boundary (Archived Standalone PoC — NOT a drop-in backend):**
+> This directory is a standalone Nimony↔MuJoCo C-interop benchmark and reference example, **not** an interchangeable `SimBackend` (`client_sim.nim`) or `EnvSlot` (`tank3d_core.nim`) backend.
+> - `ClientWorld` is currently the sole `SimBackend` conformance in the repository (`rollbackAndResim` is concrete to `ClientWorld`, and `SimBackend` operates on 2-tank `NetInput` + a mutable `AudioQueue`).
+> - `bench_mujoco.nim` imports only `mujoco` + stdlib modules and does not implement `SimBackend` or the solo `EnvSlot` step/observation contract.
+> - Physical and observation semantics are intentionally unreconciled with the native Bekker–Wong simulation: `tank_terrain.xml` uses Z-up gravity (`0 0 -9.81`), a `0.005 s` timestep, 4 wheeled hinge contacts, and a single chassis on a clamped `[0, 1]` heightfield, whereas `tank3d_core.nim` / `client_sim.nim` use Y-up coordinates, `Dt = 1/30 s`, 6 wheel contacts, multi-pass thixotropic Bekker–Wong softness/rutting, 2 tanks, HE shells/craters, and the 21/28-float RL observation layout.
+> - For tracked-tank RL training and tight rollback budgets, the native flat-struct Bekker–Wong solver (`tank3d_core.nim`) runs **~23× faster** (`3.17M–3.43M` vs. `139k` env-steps/sec) with zero external MuJoCo binary dependencies. Treat this example as a starting reference only if you build a separate MuJoCo-based project requiring general-purpose articulated rigid-body contacts.
 
 ## Quick Start (Linux x86_64)
 

@@ -32,21 +32,21 @@ A [Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation, RL t
 3. **WAN-Hardened Deterministic ENet UDP Rollback & `.rep` Replays (`enet_rollback.nim`, `match_coro.nim`, `wan_replay.nim`, `wan_test.nim`)**
    - `76 LOC` pure `importc` to `libenet`, flat value-type `WorldState` (`1.20 µs` `memcpy` snapshots, `16.79 µs` 8-frame re-sim, `1.0 KB/s` wire bandwidth).
    - Non-blocking 30 Hz `.passive` coroutine match lifecycle (`npMenu → npWaitingForPeer / npConnecting → npCountdown → npActive → npFinished → rematch`), deterministic 32-bit FNV-1a room-code & protocol-version filter in ENet `CONNECT` `data` (`--room:<code>`, non-cryptographic — see [Threat Model](#multiplayer-networking--room-code-threat-model)), GGPO `--input-delay:0..4` + clock-drift pacing, periodic 60-frame `SimFrame` FNV-1a64 desync detector on reliable channel 1, and portable `.rep` deterministic replays (`--record-rep` / `--play-rep`).
-4. **Playable 3D WebGL Browser Racer (`play.html`)**, **pure-Nimony ARS (`tank3d_multilap.nim`)**, **C-ABI `.so` + PyTorch PPO (`tank3d_vec_env.nim`, `train_ppo.py`)**, and **MuJoCo 4.2.0 PoC (`examples/mujoco_backend/`)**.
+4. **Playable 3D WebGL Browser Racer (`play.html`)**, **pure-Nimony ARS (`tank3d_multilap.nim`)**, **C-ABI `.so` + PyTorch PPO (`tank3d_vec_env.nim`, `train_ppo.py`)**, and **archived standalone MuJoCo 4.2.0 C-API PoC (`examples/mujoco_backend/`)**.
 
 ---
 
 ## Nimony 6.0.0 Compile-Time Architecture & Invariant Suite
 
-Rather than relying on runtime assertions or defensive null checks, this repo encodes its core safety and determinism invariants directly in Nimony 6.0.0's type system and compiler pipeline — verified on every commit by `make test-invariants` (all **7** negative compile-time proofs + **`5/5` FLMM** maintainability gate):
+Rather than relying on runtime assertions or defensive null checks, this repo encodes its core safety and determinism invariants directly in Nimony 6.0.0's type system and compiler pipeline — verified on every commit by `make test-invariants` (all **16** compile-time proofs: 14 negative + 2 positive controls + **`5/5` FLMM** maintainability gate):
 
 1. **Zero `lenientnils` Repo-Wide:** Strict non-nil `ptr` / `cstring` enforced across all `.nim` modules. Fallible C constructors (`SDL_CreateGPUDevice`, `ma_shim_engine_create`, `SDL_OpenGamepad`) return `nil ptr T`, are narrowed once at the boundary into `GpuSession` / `NetSession` / `AudioState` / `GamepadHandle`, and every internal proc takes guaranteed non-nil `ptr T`.
 2. **`.passive` Coroutines (`match_coro.nim`):** Linear, non-blocking 30 Hz state machines (`delay()` + `suspend()` on a 1-slot `TickScheduler`) driving the ENet `--host`/`--join` handshake, room-code/protocol-version filtering, 3-2-1 countdown, timeout transitions, and post-match rematch voting without blocking the 60–144 Hz SDL3 render loop.
 3. **Compile-Time Mono Spatial Audio (`miniaudio.nim`):** `MonoPcm*[N: static int]` enforces mono-only 3D buffers at compile time (CTFE-baked into `.rodata`), move-only RAII (`=copy {.error.}`, `=wasMoved`, `=destroy`) locks down `SpatialVoice` & `VoicePool[N]` (`cursor: range[0..N-1]`), and attenuation `Meters` rolloff derives directly from `GridW * CellSize`.
 4. **Move-Only RAII Gamepad & Haptics (`gamepad.nim`):** `GamepadHandle` deletes `=copy` (`{.error.}`) and auto-closes via `=destroy`, while rumble impulses deduplicate against `SimFrame` watermarks so ENet rollbacks never double-rumble.
-5. **Definition-Site Checked Concepts (`ppo_policy.nim`, `client_sim.nim`):** `Policy` (`decide(p, obs)`) and `SimBackend` (`stepSim`, `snapshotSim`, `stateHash`, `currentFrame`) monomorphize with zero vtable overhead and fail at definition/instantiation if any backend or policy drifts.
+5. **Definition-Site Checked Concepts (`ppo_policy.nim`, `client_sim.nim`):** `Policy` (`decide(p, obs)`) and `SimBackend` (`stepSim`, `snapshotSim`, `stateHash`, `currentFrame`) monomorphize with zero vtable overhead and fail at instantiation if any conformance drifts. `ClientWorld` is currently the sole `SimBackend` conformance (`rollbackAndResim` is concrete to `ClientWorld`; `examples/mujoco_backend/` is an archived standalone C-API PoC, not a drop-in `SimBackend` backend).
 6. **Zero-Cost `distinct` Units (`client_sim.nim`):** `SimFrame` (`distinct uint32`), `Meters` (`distinct float32`), and `Radians` (`distinct float32`) prevent mixing render ticks with sim frames or degrees with radians at zero runtime cost.
-7. **Live NIF Compiler Plugin (`plugins/check_sim_purity.nim`) & `5/5` FLMM Gate (`scripts/check_flmm.py`):** A real Nimony NIF plugin enforces that `deterministicSim:` blocks in `client_sim.nim` never invoke `newSeq`, `setLen`, `add`, `rand`, or SDL/ImGui/audio symbols; `scripts/check_flmm.py` enforces **Ozturk (2025) `5/5` FLMM** (`H = 0.0%`, `VH = 0.0%`, `M <= 25.0%`) across all 23 `.nim` files.
+7. **Live NIF Compiler Plugin (`plugins/check_sim_purity.nim`) & `5/5` FLMM Gate (`scripts/check_flmm.py`):** A Nimony template plugin (`template deterministicSim*(body: typed)`) walks the immediate typed NIF AST of each `deterministicSim:` block (guarding `stepClientWorld`, `rollbackAndResim`, and `client_sim.nim` tick helpers) and rejects direct `CallX`/`CmdX` calls whose resolved callee basename is in `ForbiddenCalls` (heap alloc/resize: `alloc*`/`realloc`/`newSeq`/`setLen`/`newString*`; RNG/wall-clock: `rand`/`randomize`/`SDL_GetTicks`/`epochTime`/`getTime`; GPU/HUD/audio/stdout I/O: `SDL_AcquireGPUCommandBuffer`/`SDL_UploadToGPUTexture`/`SDL_BeginGPURenderPass`/`igNewFrame`/`igPrepareDrawData`/`ma_shim_voice_start`/`echo`/`write`/`writeLine`). **Exact scope:** this is a tree-local syntactic/symbol check (after template expansion, before `{.inline.}` expansion), **not** a whole-program purity or type-validation proof — it does not ban `add`, does not resolve indirect proc-variable calls, and does not inspect bodies of unannotated helpers, foreign modules (`tank3d_core.nim`), stdlib internals, or permitted C `importc` calls (`memcpy`/`memset`). `scripts/check_flmm.py` enforces **Ozturk (2025) `5/5` FLMM** (`H = 0.0%`, `VH = 0.0%`, `M <= 25.0%`) across all 23 `.nim` files.
 
 ---
 
@@ -61,7 +61,7 @@ Rather than relying on runtime assertions or defensive null checks, this repo en
 | **WAN Rollback & Replay (`make client-wan-test`)** | 1,200f simulated WAN (140 ms RTT ±25 ms, 5% loss, 2% skew, `delay=2`) + live `.rep` | `maxRollbackDepth=4`, 1-bit flip detected at next 60f checkpoint | **Bit-exact** across Host, Join, and `--play-rep` (`FNV1a64` identical) |
 | **Native `SDL_gpu` Client (`make client*`)** | Vulkan SPIR-V / Metal MSL / D3D12 DXIL + glTF 2.0 + 1024×1024 PCF shadows + ImGui + 3D audio | **374 KB** lean (`2.0 MB` full HUD+Audio) | Verified on Linux (`llvmpipe` offscreen + 2-peer live), macOS `arm64`, and Windows `x86_64` |
 | **Python `ctypes` → `libtank3d_env.so`** (`make bench`) | 64 vectorized envs via `||<` | **~1.27M 3D env-steps/sec** | 110 KB `.so`, linked only against `libc.so.6` |
-| **MuJoCo 4.2.0 PoC (`examples/mujoco_backend/`)** | 64 race-free `mjModel`s (`<size memory="512K"/>`) + live `hfield_data` | **`176.6k` env-steps/sec** / **`0.180 µs`** `mj_getState` + hfield snap | Archived PoC for articulated rigid-body needs |
+| **MuJoCo 4.2.0 PoC (`examples/mujoco_backend/`)** | 64 race-free `mjModel`s (`<size memory="512K"/>`) + live `hfield_data` | **`176.6k` env-steps/sec** / **`0.180 µs`** `mj_getState` + hfield snap | Archived standalone C-API PoC (not a `SimBackend` / `EnvSlot` backend) |
 
 ---
 
@@ -85,12 +85,12 @@ Rather than relying on runtime assertions or defensive null checks, this repo en
 | `openblas.nim` / `enet.nim` | Minimal cross-platform `importc` bindings to `cblas_sgemm` (`11 LOC`) and `libenet` (`76 LOC`) |
 | `enet_rollback.nim` | 2-peer loopback UDP GGPO-style deterministic `memcpy` rollback verifier + micro-benchmarks |
 | `shaders/` | GLSL 450 shaders (`terrain.{vert,frag}`, `mesh.{vert,frag}`, `shadow.frag`) compiled to `.spv`, `.msl`, and `.dxil` |
-| `plugins/check_sim_purity.nim` | Live Nimony NIF compiler plugin enforcing allocation/IO/GPU purity inside `deterministicSim:` |
+| `plugins/check_sim_purity.nim` | Live Nimony NIF template plugin rejecting direct denylisted alloc/RNG/clock/IO/GPU/HUD/audio calls inside `deterministicSim:` blocks (tree-local, not call-graph) |
 | `scripts/` | `build_deps.sh`, `compile_shaders.sh`, `test_invariants.sh`, `check_flmm.py`, `gen_tank_glb.py`, `package_release{,_macos,_win}.sh` |
 | `docs/threat_model.md` | Multiplayer networking & `--room:<code>` threat model, exact non-guarantees, plaintext logging behavior, and LAN/VPN deployment guidance |
 | `.github/workflows/ci-release.yml` | 3-OS CI & automated release pipeline (`ubuntu-24.04`, `macos-latest` arm64, `windows-2022` x86_64) |
 | `play.html` | Self-contained zero-dependency 3D WebGL browser tank racer (WASD+Mouse vs embedded Q8 PPO AI) |
-| `examples/mujoco_backend/` | MuJoCo 4.2.0 C-API proof-of-concept (`88 LOC` `importc`, live `hfield_data`, `0.180 µs` `mj_getState` snapshots) |
+| `examples/mujoco_backend/` | Archived standalone MuJoCo 4.2.0 C-API proof-of-concept (`88 LOC` `importc`, live `hfield_data`, `0.180 µs` `mj_getState` snapshots; does not implement `SimBackend` or `EnvSlot`) |
 
 ---
 
@@ -110,6 +110,10 @@ Rather than relying on runtime assertions or defensive null checks, this repo en
 ## Quick Start
 
 Requires [Nimony 6.0.0](https://nimony.org/download.html) on `PATH` (or download a pre-built release from [Releases](https://github.com/gavmor/nimony-tank3d-rl/releases/latest), or open `play.html` directly in any browser).
+
+> **CPU Baseline (`x86_64` releases):** Prebuilt Linux and Windows `x86_64` bundles target **`x86-64-v3`** (AVX2, BMI1/BMI2; Intel Haswell 2013+ / AMD Excavator 2015+) with `-ffp-contract=off` (0 FMA, 0 AVX-512), verified per release by `scripts/check_cpu_baseline.py`.
+> The `x86-64-v3` requirement comes from the compiled Nimony client/RL binaries (bundled `libSDL3` uses runtime CPU dispatch and `libenet` is `x86-64-v1`); a Vulkan 1.1+ (Linux/Windows) or Direct3D 12 (Windows) GPU driver is required for 3D rendering.
+> To build from source for older `x86_64` CPUs without AVX2/BMI2, override the preset with `make C_PRESET="" lib rollback client client-hud client-audio client-full`.
 
 ```bash
 # 0. Build pinned native dependencies (SDL 3.4.22, ImGui v1.93.1, miniaudio 0.11.26, cgltf 1.15)
@@ -132,7 +136,7 @@ make client-full                                  # + HUD + 3D spatial audio (-d
 ./build/tank_client_full --host 17400 --shot-on-phase:countdown --headless-shot:lobby.ppm
 
 # 3. Run compile-time invariant suite, FLMM 5/5 gate & networking tests
-make test-invariants                              # 7 negative compile-time proofs + 5/5 FLMM maintainability gate
+make test-invariants                              # 16 compile-time proofs (14 negative + 2 positive) + 5/5 FLMM gate
 make check-flmm                                   # Ozturk (2025) FLMM 5/5 check standalone
 make client-shot                                  # Offscreen Vulkan render verification (llvmpipe/GPU)
 make client-net-test                              # 2-process bit-exact ENet rollback

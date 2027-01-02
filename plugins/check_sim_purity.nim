@@ -3,9 +3,14 @@
 # Invoked automatically during compilation via:
 #   template deterministicSim(body: typed) {.plugin: "plugins/check_sim_purity".}
 #
-# Walks the typed NIF AST/IR of `body` and emits a hard compile-time error if
-# any direct call touches heap allocation, non-deterministic RNG/clocks, or
-# GPU/HUD/audio/stdout side effects.
+# Scope & boundaries (tree-local syntactic/symbol check, NOT whole-program purity):
+# - Walks the immediate typed NIF AST of `body` (after template expansion,
+#   before `{.inline.}` expansion) and emits a compile-time error on any direct
+#   `CallX` or `CmdX` call whose resolved callee symbol basename is in `ForbiddenCalls`.
+# - Does NOT inspect bodies of called helper procs (same-module or imported modules
+#   such as `tank3d_core.nim`), does NOT resolve indirect calls through proc variables,
+#   does NOT perform transitive type validation, and does NOT ban `add` or permitted
+#   low-level C helpers like `memcpy`/`memset`.
 
 import plugins
 
@@ -28,10 +33,10 @@ proc isForbidden(name: string): bool =
   result = false
 
 proc scanNif(n: NifCursor): NifBuilder =
-  if n.exprKind == CallX:
-    let call = asCall(n)
-    if call.fn.kind == Symbol:
-      let bn = symBasename(call.fn.symId)
+  if n.exprKind == CallX or n.exprKind == CmdX:
+    let fn = if n.exprKind == CallX: asCall(n).fn else: firstChild(n)
+    if fn.kind == Symbol:
+      let bn = symBasename(fn.symId)
       if isForbidden(bn):
         return errorTree("deterministicSim violation: forbidden call '" & bn & "' inside headless simulation", n)
   for child in n.children:

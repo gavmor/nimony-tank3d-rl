@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Negative compile-time invariant suite verifying Nimony 6.0.0 rejects invalid code:
+# Compile-time invariant suite verifying Nimony 6.0.0 rejects invalid code (plus positive controls):
 #   1. Raw array passed where MonoPcm[N] is required (mono-only spatial audio)
 #   2. Value copy of move-only SpatialVoice / VoicePool (=copy deleted)
 #   3. Unchecked `nil ptr SDL_GPUDevice` passed to non-nil SDL_DestroyGPUDevice
 #   4. Type missing `decide` passed to definition-site `Policy` concept
 #   5. Raw float32 passed to `Radians` angleDiff
-#   6. Live NIF compiler plugin (`plugins/check_sim_purity`) rejecting `newSeq` in `deterministicSim`
+#   6. Live NIF compiler plugin (`plugins/check_sim_purity`) across categories + valid control (#48):
+#      - heap alloc/resize (`newSeq`, command-syntax `setLen`), RNG (`rand`), wall-clock (`getTime`),
+#        stdout/IO (`echo` -> `write`), FFI/GPU (`SDL_AcquireGPUCommandBuffer`), plus valid block control
+#   7. Definition-site `SimBackend` concept: missing req, mismatched signature, plus valid control (#58)
+#   8. Move-only GamepadHandle (=copy deleted)
+#   9. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
 
 set -euo pipefail
 
@@ -48,6 +53,20 @@ expect_compile_error() {
     exit 1
   fi
   echo "PASS [$name]: $(grep -Em 1 "$pattern" <<< "$out")"
+}
+
+expect_compile_ok() {
+  local name="$1"
+  local file="$2"
+  local nc="$TMP_DIR/nc_${name}"
+  local bin="$TMP_DIR/bin_${name}"
+  local out
+  if ! out="$("$NIMONY" c --nimcache:"$(to_nim_path "$nc")" -p:"$REPO_NIM" -o:"$(to_nim_path "$bin")" "$(to_nim_path "$file")" 2>&1)"; then
+    echo "FAIL [$name]: expected clean compilation, but compilation failed:" >&2
+    echo "$out" | tail -n 20 >&2
+    exit 1
+  fi
+  echo "PASS [$name]: compiled cleanly (positive control)"
 }
 
 # 1. MonoPcm[N] enforcement
@@ -107,18 +126,153 @@ main()
 EOF
 expect_compile_error "distinct_radians" "expected: Radians but got: float32" "$TMP_DIR/t5_radians.nim"
 
-# 6. Live NIF compiler plugin rejecting heap allocation inside deterministicSim
-cat << 'EOF' > "$TMP_DIR/t6_nif_plugin.nim"
+# 6a. Live NIF compiler plugin: heap allocation (`newSeq`)
+cat << 'EOF' > "$TMP_DIR/t6a_nif_newseq.nim"
 import client_sim
 proc badStep(): seq[int] =
   deterministicSim:
     result = newSeq[int](64)
 discard badStep()
 EOF
-expect_compile_error "nif_sim_purity" "deterministicSim violation: forbidden call 'newSeq'" "$TMP_DIR/t6_nif_plugin.nim"
+expect_compile_error "nif_sim_purity" "deterministicSim violation: forbidden call 'newSeq'" "$TMP_DIR/t6a_nif_newseq.nim"
 
-# 7. Move-only GamepadHandle (=copy deleted)
-cat << 'EOF' > "$TMP_DIR/t7_gamepad_copy.nim"
+# 6b. Live NIF compiler plugin: heap resizing via command-call syntax (`CmdX` `setLen`)
+cat << 'EOF' > "$TMP_DIR/t6b_nif_setlen_cmd.nim"
+import client_sim
+proc badResize(s: var seq[int]) =
+  deterministicSim:
+    setLen s, 4
+var a: seq[int] = @[]
+badResize(a)
+EOF
+expect_compile_error "nif_sim_purity_cmd" "deterministicSim violation: forbidden call 'setLen'" "$TMP_DIR/t6b_nif_setlen_cmd.nim"
+
+# 6c. Live NIF compiler plugin: non-deterministic RNG (`std/random.rand`)
+cat << 'EOF' > "$TMP_DIR/t6c_nif_rng.nim"
+import std / random
+import client_sim
+proc badRng(): int =
+  deterministicSim:
+    result = rand(10)
+discard badRng()
+EOF
+expect_compile_error "nif_sim_purity_rng" "deterministicSim violation: forbidden call 'rand'" "$TMP_DIR/t6c_nif_rng.nim"
+
+# 6d. Live NIF compiler plugin: wall-clock time (`std/times.getTime`)
+cat << 'EOF' > "$TMP_DIR/t6d_nif_time.nim"
+import std / times
+import client_sim
+proc badClock(): Time =
+  deterministicSim:
+    result = getTime()
+discard badClock()
+EOF
+expect_compile_error "nif_sim_purity_time" "deterministicSim violation: forbidden call 'getTime'" "$TMP_DIR/t6d_nif_time.nim"
+
+# 6e. Live NIF compiler plugin: stdout/IO presentation (`std/syncio.echo` -> `CmdX` `write`)
+cat << 'EOF' > "$TMP_DIR/t6e_nif_io.nim"
+import std / syncio
+import client_sim
+proc badIo() =
+  deterministicSim:
+    echo "impure"
+badIo()
+EOF
+expect_compile_error "nif_sim_purity_io" "deterministicSim violation: forbidden call 'write'" "$TMP_DIR/t6e_nif_io.nim"
+
+# 6f. Live NIF compiler plugin: FFI/GPU presentation (`SDL_AcquireGPUCommandBuffer`)
+cat << 'EOF' > "$TMP_DIR/t6f_nif_gpu.nim"
+import client_sim, sdl3_gpu
+proc badGpu(dev: ptr SDL_GPUDevice) =
+  deterministicSim:
+    discard SDL_AcquireGPUCommandBuffer(dev)
+proc main() =
+  let d = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan")
+  if d != nil: badGpu(d)
+main()
+EOF
+expect_compile_error "nif_sim_purity_gpu" "deterministicSim violation: forbidden call 'SDL_AcquireGPUCommandBuffer'" "$TMP_DIR/t6f_nif_gpu.nim"
+
+# 6g. Live NIF compiler plugin positive control: valid deterministicSim block compiles cleanly
+cat << 'EOF' > "$TMP_DIR/t6g_nif_valid.nim"
+import client_sim
+proc goodStep(w: var ClientWorld; q: var AudioQueue): uint64 =
+  deterministicSim:
+    let inp = packInput(0.5'f32, 0.5'f32, Radians(0.0'f32), false, false, false)
+    stepClientWorld(w, inp, inp, q, isResim = false)
+    result = stateHash(w)
+proc main() =
+  var w = default(ClientWorld)
+  var q = default(AudioQueue)
+  initClientWorld(w, 0'i32)
+  resetAudioQueue(q)
+  discard goodStep(w, q)
+main()
+EOF
+expect_compile_ok "nif_sim_purity_valid" "$TMP_DIR/t6g_nif_valid.nim"
+
+# 7a. Definition-site SimBackend concept: missing requirement (`stateHash` omitted)
+cat << 'EOF' > "$TMP_DIR/t7a_simbackend_missing.nim"
+import client_sim
+type BrokenBackend = object
+  frame: uint32
+proc stepSim(b: var BrokenBackend; inp0, inp1: NetInput; q: var AudioQueue; isResim: bool) =
+  b.frame += 1'u32
+proc snapshotSim(dst: var BrokenBackend; src: BrokenBackend) =
+  dst = src
+proc currentFrame(b: BrokenBackend): SimFrame =
+  SimFrame(b.frame)
+proc main() =
+  var cur = default(BrokenBackend)
+  var prev = default(BrokenBackend)
+  var q = default(AudioQueue)
+  let inp = default(NetInput)
+  advanceBackend(cur, prev, inp, inp, q)
+main()
+EOF
+expect_compile_error "sim_backend_missing" "BrokenBackend does not match constraint SimBackend" "$TMP_DIR/t7a_simbackend_missing.nim"
+
+# 7b. Definition-site SimBackend concept: mismatched signature (`stateHash` returns int)
+cat << 'EOF' > "$TMP_DIR/t7b_simbackend_mismatch.nim"
+import client_sim
+type MismatchBackend = object
+  frame: uint32
+proc stepSim(b: var MismatchBackend; inp0, inp1: NetInput; q: var AudioQueue; isResim: bool) =
+  b.frame += 1'u32
+proc snapshotSim(dst: var MismatchBackend; src: MismatchBackend) =
+  dst = src
+proc stateHash(b: MismatchBackend): int =
+  int(b.frame)
+proc currentFrame(b: MismatchBackend): SimFrame =
+  SimFrame(b.frame)
+proc main() =
+  var cur = default(MismatchBackend)
+  var prev = default(MismatchBackend)
+  var q = default(AudioQueue)
+  let inp = default(NetInput)
+  advanceBackend(cur, prev, inp, inp, q)
+main()
+EOF
+expect_compile_error "sim_backend_mismatch" "MismatchBackend does not match constraint SimBackend" "$TMP_DIR/t7b_simbackend_mismatch.nim"
+
+# 7c. Definition-site SimBackend concept positive control (`ClientWorld`)
+cat << 'EOF' > "$TMP_DIR/t7c_simbackend_valid.nim"
+import client_sim
+proc main() =
+  var cur = default(ClientWorld)
+  var prev = default(ClientWorld)
+  var q = default(AudioQueue)
+  initClientWorld(cur, 0'i32)
+  let inp = packInput(0.5'f32, 0.5'f32, Radians(0.0'f32), false, false, false)
+  advanceBackend(cur, prev, inp, inp, q)
+  discard stateHash(cur)
+  discard currentFrame(cur)
+main()
+EOF
+expect_compile_ok "sim_backend_valid" "$TMP_DIR/t7c_simbackend_valid.nim"
+
+# 8. Move-only GamepadHandle (=copy deleted)
+cat << 'EOF' > "$TMP_DIR/t8_gamepad_copy.nim"
 import gamepad
 proc main() =
   var g1 = openFirstGamepad()
@@ -127,9 +281,9 @@ proc main() =
   closeGamepad(g2)
 main()
 EOF
-expect_compile_error "move_only_gamepad" "'=dup' is not available for type <GamepadHandle>" "$TMP_DIR/t7_gamepad_copy.nim"
+expect_compile_error "move_only_gamepad" "'=dup' is not available for type <GamepadHandle>" "$TMP_DIR/t8_gamepad_copy.nim"
 
-# 8. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
+# 9. Automated FLMM maintainability gate (Ozturk 2025: 5/5 stars, H=0%, VH=0%)
 "$PYTHON_BIN" "$REPO_NIM/scripts/check_flmm.py" --repo "$REPO_NIM" --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0
 
-echo "ALL 7 COMPILE-TIME INVARIANT PROOFS + 5/5 FLMM GATE PASSED!"
+echo "ALL 16 COMPILE-TIME INVARIANT PROOFS (14 NEGATIVE + 2 POSITIVE) + 5/5 FLMM GATE PASSED!"
