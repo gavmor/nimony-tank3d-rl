@@ -265,6 +265,7 @@ jobs:
         id: cross-os
         run: |
           set -o pipefail
+          mkdir -p build
           make test-cross-os-hash | tee build/cross_os_hash_macos.txt
           echo "core_hash=$(grep '^CROSS_OS_CORE_HASH=' build/cross_os_hash_macos.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
           echo "client_hash=$(grep '^CROSS_OS_CLIENT_HASH=' build/cross_os_hash_macos.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"

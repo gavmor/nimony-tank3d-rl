@@ -211,7 +211,7 @@ done
 
 cp "$REPO_ROOT/play.html" "$REPO_ROOT/README.md" "$REPO_ROOT/LICENSE" "$STAGE/"
 
-# Bundle runtime DLLs next to executables
+# Bundle runtime DLLs next to executables + transitive non-system DLLs from MINGW_BIN (e.g. libiconv-2.dll for SDL3.dll)
 for pat in "SDL3.dll" "libSDL3*.dll" "libenet*.dll" "libgcc_s_seh-1.dll" "libstdc++-6.dll" "libwinpthread-1.dll"; do
   for dll in "$MINGW_BIN"/$pat; do
     if [ -f "$dll" ]; then
@@ -219,6 +219,22 @@ for pat in "SDL3.dll" "libSDL3*.dll" "libenet*.dll" "libgcc_s_seh-1.dll" "libstd
     fi
   done
 done
+if command -v objdump >/dev/null 2>&1; then
+  added=1
+  while [ "$added" -eq 1 ]; do
+    added=0
+    for pe in "$STAGE"/*.exe "$STAGE"/*.dll; do
+      [ -f "$pe" ] || continue
+      while IFS= read -r dep; do
+        [ -n "$dep" ] || continue
+        if [ ! -f "$STAGE/$dep" ] && [ -f "$MINGW_BIN/$dep" ]; then
+          cp "$MINGW_BIN/$dep" "$STAGE/$dep"
+          added=1
+        fi
+      done < <(objdump -p "$pe" 2>/dev/null | sed -n 's/^[[:space:]]*DLL Name:[[:space:]]*//p' | tr -d '\r')
+    done
+  done
+fi
 
 # (#69) Generate concise bundle README.txt documenting CPU baseline & runtime prerequisites
 cat << EOF > "$STAGE/README.txt"
