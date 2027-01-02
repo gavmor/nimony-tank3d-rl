@@ -1,13 +1,13 @@
 ## Minimal pure-importc Nimony wrapper for MuJoCo 4.2.0 C API (0 lines of C shim).
-{.feature: "lenientnils".}
+## Strict non-nil pointers (zero `lenientnils`): fallible C constructors return `nil ptr T`.
 {.passC: "-ffp-contract=off".}
 
 const
-  MujocoRoot = "mujoco-4.2.0"
+  mujocoRoot {.strdefine.}: string = "mujoco-4.2.0"
   mjHeader = "<mujoco/mujoco.h>"
 
-{.passC: "-I" & MujocoRoot & "/include".}
-{.passL: "-L" & MujocoRoot & "/lib -Wl,-rpath," & MujocoRoot & "/lib -lmujoco".}
+{.passC: "-I" & mujocoRoot & "/include".}
+{.passL: "-L" & mujocoRoot & "/lib -Wl,-rpath," & mujocoRoot & "/lib -lmujoco".}
 
 const
   mjOBJ_BODY* = 1.cint
@@ -66,18 +66,19 @@ type
     time*: mjtNum
     qpos*: ptr UncheckedArray[mjtNum]
     qvel*: ptr UncheckedArray[mjtNum]
+    qacc_warmstart*: ptr UncheckedArray[mjtNum]
     ctrl*: ptr UncheckedArray[mjtNum]
     xpos*: ptr UncheckedArray[mjtNum]
     cfrc_ext*: ptr UncheckedArray[mjtNum]
 
 proc mj_version*(): cint {.importc, header: mjHeader.}
 proc mj_versionString*(): cstring {.importc, header: mjHeader.}
-proc mj_loadXML*(filename: cstring; vfs: pointer; error: cstring; error_sz: cint): ptr mjModel {.importc, header: mjHeader.}
-proc mj_copyModel*(dest: ptr mjModel; src: ptr mjModel): ptr mjModel {.importc, header: mjHeader.}
+proc mj_loadXML*(filename: cstring; vfs: nil pointer; error: cstring; error_sz: cint): nil ptr mjModel {.importc, header: mjHeader.}
+proc mj_copyModel*(dest: nil ptr mjModel; src: ptr mjModel): nil ptr mjModel {.importc, header: mjHeader.}
 proc mj_deleteModel*(m: ptr mjModel) {.importc, header: mjHeader.}
 proc mj_sizeModel*(m: ptr mjModel): mjtSize {.importc, header: mjHeader.}
-proc mj_makeData*(m: ptr mjModel): ptr mjData {.importc, header: mjHeader.}
-proc mj_copyData*(dest: ptr mjData; m: ptr mjModel; src: ptr mjData): ptr mjData {.importc, header: mjHeader.}
+proc mj_makeData*(m: ptr mjModel): nil ptr mjData {.importc, header: mjHeader.}
+proc mj_copyData*(dest: ptr mjData; m: ptr mjModel; src: ptr mjData): nil ptr mjData {.importc, header: mjHeader.}
 proc mj_resetData*(m: ptr mjModel; d: ptr mjData) {.importc, header: mjHeader.}
 proc mj_deleteData*(d: ptr mjData) {.importc, header: mjHeader.}
 proc mj_step*(m: ptr mjModel; d: ptr mjData) {.importc, header: mjHeader.}
