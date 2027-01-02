@@ -66,13 +66,14 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /home/runner/nimony
-          key: nimony-${{ env.NIMONY_VER }}-linux-amd64
+          key: nimony-v2-${{ env.NIMONY_VER }}-linux-amd64-${{ hashFiles('scripts/trusted_digests.sha256', 'scripts/verify_sha256.sh') }}
 
       - name: Install Nimony 6.0.0
         if: steps.cache-nimony.outputs.cache-hit != 'true'
         run: |
           mkdir -p /home/runner/nimony
           curl -fsSL "${NIMONY_BASE_URL}/nimony-${NIMONY_VER}-linux_amd64.tar.xz" -o /tmp/nimony.tar.xz
+          ./scripts/verify_sha256.sh --rm-on-fail "nimony-${NIMONY_VER}-linux_amd64.tar.xz" /tmp/nimony.tar.xz
           tar -xJf /tmp/nimony.tar.xz -C /home/runner/nimony --strip-components=1
           rm -f /tmp/nimony.tar.xz
 
@@ -88,11 +89,11 @@ jobs:
           path: |
             /home/runner/sdl3
             /home/runner/deps
-          key: deps-linux-sdl3.4.22-imgui1.93.1-ma0.11.26-cgltf1.15-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
+          key: deps-v2-linux-sdl3.4.22-imgui1.93.1-ma0.11.26-cgltf1.15-${{ hashFiles('third_party/**', 'scripts/build_deps.sh', 'scripts/trusted_digests.sha256', 'scripts/verify_sha256.sh') }}
 
       - name: Build native dependencies
         if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: ./scripts/build_deps.sh
+        run: make deps
 
       - name: Verify zero lenientnils pragmas across repository
         run: |
@@ -151,6 +152,10 @@ jobs:
       - name: Run Wave 5 play.html parity, physics/soil-sweep & shadow/audio/CLI tests
         run: |
           make test-wave5
+
+      - name: Run Wave 6 supply-chain digest, dependency pin, preflight & Makefile tests
+        run: |
+          make test-wave6
 
       - name: Verify glTF per-node loading, --require-gltf, PPM & CPU baseline validators
         run: |
@@ -234,13 +239,14 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /Users/runner/nimony
-          key: nimony-${{ env.NIMONY_VER }}-macos-arm64
+          key: nimony-v2-${{ env.NIMONY_VER }}-macos-arm64-${{ hashFiles('scripts/trusted_digests.sha256', 'scripts/verify_sha256.sh') }}
 
       - name: Install Nimony 6.0.0 (macOS arm64)
         if: steps.cache-nimony.outputs.cache-hit != 'true'
         run: |
           mkdir -p /Users/runner/nimony
           curl -fsSL "${NIMONY_BASE_URL}/nimony-${NIMONY_VER}-macos_arm64.tar.xz" -o /tmp/nimony.tar.xz
+          ./scripts/verify_sha256.sh --rm-on-fail "nimony-${NIMONY_VER}-macos_arm64.tar.xz" /tmp/nimony.tar.xz
           tar -xJf /tmp/nimony.tar.xz -C /Users/runner/nimony --strip-components=1
           rm -f /tmp/nimony.tar.xz
 
@@ -256,11 +262,11 @@ jobs:
           path: |
             /Users/runner/sdl3
             /Users/runner/deps
-          key: deps-macos-arm64-sdl3.4.22-imgui1.93.1-ma0.11.26-cgltf1.15-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
+          key: deps-v2-macos-arm64-sdl3.4.22-imgui1.93.1-ma0.11.26-cgltf1.15-${{ hashFiles('third_party/**', 'scripts/build_deps.sh', 'scripts/trusted_digests.sha256', 'scripts/verify_sha256.sh') }}
 
       - name: Build native dependencies (Metal SDL3, ImGui, miniaudio, cgltf)
         if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: ./scripts/build_deps.sh
+        run: make deps
 
       - name: Verify zero lenientnils pragmas across repository
         run: |
@@ -268,6 +274,11 @@ jobs:
             echo "ERROR: lenientnils pragma found!" >&2
             exit 1
           fi
+
+      - name: Build & verify macOS C-ABI RL dylib (libtank3d_env.dylib)
+        run: |
+          make lib
+          make test-ctypes-env
 
       - name: Run cross-OS deterministic simulation hash probe (macOS arm64)
         id: cross-os
@@ -344,6 +355,9 @@ jobs:
   build-windows:
     name: Build, Verify & Package (Windows x86_64 Vulkan/DX12)
     runs-on: windows-2022
+    env:
+      SDL3_PREFIX: /ucrt64
+      DEPS_DIR: /c/deps
     defaults:
       run:
         shell: msys2 {0}
@@ -357,12 +371,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Setup MSYS2 UCRT64 toolchain (GCC, SDL3, glslang, spirv-cross)
+      - name: Setup MSYS2 UCRT64 toolchain (make, GCC, SDL3, glslang, spirv-cross)
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: false
           install: >-
+            make
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-sdl3
             mingw-w64-ucrt-x86_64-glslang
@@ -384,13 +399,14 @@ jobs:
         uses: actions/cache@v6
         with:
           path: C:\nimony
-          key: nimony-${{ env.NIMONY_VER }}-windows-amd64
+          key: nimony-v2-${{ env.NIMONY_VER }}-windows-amd64-${{ hashFiles('scripts/trusted_digests.sha256', 'scripts/verify_sha256.sh') }}
 
       - name: Install Nimony 6.0.0 (Windows amd64)
         if: steps.cache-nimony.outputs.cache-hit != 'true'
         run: |
           mkdir -p /c/nimony /c/nimony-tmp
           curl -fsSL "${NIMONY_BASE_URL}/nimony-${NIMONY_VER}-windows_amd64.zip" -o /c/nimony-tmp/nimony.zip
+          ./scripts/verify_sha256.sh --rm-on-fail "nimony-${NIMONY_VER}-windows_amd64.zip" /c/nimony-tmp/nimony.zip
           python3 -c "
           import os, shutil, zipfile
           with zipfile.ZipFile('C:/nimony-tmp/nimony.zip') as zf:
@@ -407,12 +423,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: C:\deps
-          key: deps-win-ucrt64-imgui1.93.1-ma0.11.26-cgltf1.15-enet1.3.18-${{ hashFiles('third_party/**', 'scripts/build_deps.sh') }}
+          key: deps-v2-win-ucrt64-imgui1.93.1-ma0.11.26-cgltf1.15-enet1.3.18-${{ hashFiles('third_party/**', 'scripts/build_deps.sh', 'scripts/trusted_digests.sha256', 'scripts/verify_sha256.sh') }}
 
       - name: Build ImGui, miniaudio, cgltf & ENet static libraries
         if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: |
-          SDL3_PREFIX=/ucrt64 DEPS_DIR=/c/deps ./scripts/build_deps.sh
+        run: make deps
 
       - name: Verify zero lenientnils pragmas across repository
         run: |
@@ -421,30 +436,19 @@ jobs:
             exit 1
           fi
 
-      - name: Compile SPIR-V + DXIL shaders, all 4 client tiers, ENet rollback, WAN & hash probes
+      - name: Compile SPIR-V + DXIL shaders, all 4 client tiers, ENet rollback & WAN via shared Makefile
         run: |
           export PATH="/c/nimony/bin:$PATH"
           nimony --version
-          DXC_FOUND="$(find '/c/Program Files (x86)/Windows Kits/10/bin' -path '*/x64/dxc.exe' 2>/dev/null | sort -V | tail -n 1 || true)"
-          DXC="$DXC_FOUND" ./scripts/compile_shaders.sh
-          mkdir -p build
-          UCRT_WIN="$(cygpath -m /ucrt64)"
-          export CPATH="${UCRT_WIN}/include;C:/deps/include"
-          export LIBRARY_PATH="${UCRT_WIN}/lib;C:/deps/lib"
-          nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/enet_rollback.exe enet_rollback.nim
-          nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/wan_test.exe wan_test.nim
-          nimony c --opt:speed --cpuPreset:x86-64-v3 --nimcache:build/nc_cross_os_hash -p:. -o:build/test_cross_os_hash.exe tests/test_cross_os_hash.nim
-          nimony c --opt:speed --cpuPreset:x86-64-v3 -o:build/tank_client.exe tank_client.nim
-          nimony c --opt:speed --cpuPreset:x86-64-v3 -d:hud -o:build/tank_client_hud.exe tank_client.nim
-          nimony c --opt:speed --cpuPreset:x86-64-v3 -d:audio -o:build/tank_client_audio.exe tank_client.nim
-          nimony c --opt:speed --cpuPreset:x86-64-v3 -d:hud -d:audio -o:build/tank_client_full.exe tank_client.nim
+          make rollback wan-test client client-hud client-audio client-full
           ls -lh build/*.exe
 
       - name: Run cross-OS deterministic simulation hash probe (Windows x86_64)
         id: cross-os
         run: |
           set -o pipefail
-          ./build/test_cross_os_hash.exe | tr -d '\r' | tee build/cross_os_hash_windows.txt
+          export PATH="/c/nimony/bin:$PATH"
+          make test-cross-os-hash | tr -d '\r' | tee build/cross_os_hash_windows.txt
           echo "core_hash=$(grep '^CROSS_OS_CORE_HASH=' build/cross_os_hash_windows.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
           echo "client_hash=$(grep '^CROSS_OS_CLIENT_HASH=' build/cross_os_hash_windows.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
           echo "client_field_hash=$(grep '^CROSS_OS_CLIENT_FIELD_HASH=' build/cross_os_hash_windows.txt | cut -d= -f2)" >> "$GITHUB_OUTPUT"
@@ -459,13 +463,10 @@ jobs:
       - name: Run 7 negative compile-time invariant proofs & 5/5 FLMM gate
         run: |
           export PATH="/c/nimony/bin:$PATH"
-          SDL3_PREFIX=/ucrt64 ./scripts/test_invariants.sh
+          make test-invariants
 
       - name: Verify Windows native client headless run, WAN matrix, 2-peer ENet rollback, auth & .rep replay
         run: |
-          ./build/enet_rollback.exe
-          ./build/wan_test.exe
-
           ./build/tank_client_full.exe --headless --max-frames:60 > build/win_headless.log 2>&1
           cat build/win_headless.log
           grep -q 'frame=60' build/win_headless.log

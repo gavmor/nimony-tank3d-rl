@@ -1,4 +1,4 @@
-"""Zero-copy Python ctypes wrapper for Nimony 6.0.0 libtank3d_env.so.
+"""Zero-copy Python ctypes wrapper for Nimony 6.0.0 libtank3d_env (.so/.dylib/.dll).
 
 Works with PyTorch tensors (zero-copy via data_ptr()), NumPy arrays, or stdlib ctypes.
 """
@@ -8,12 +8,22 @@ from __future__ import annotations
 import ctypes
 import operator
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 _NIM_INITIALIZED = False
 _INT32_MAX = (1 << 31) - 1
 _VALID_BACKENDS = ("auto", "torch", "numpy", "ctypes")
+
+
+def _default_lib_name(platform: str | None = None) -> str:
+    plat = sys.platform if platform is None else platform
+    if plat == "darwin":
+        return "libtank3d_env.dylib"
+    if plat in ("win32", "cygwin", "msys"):
+        return "libtank3d_env.dll"
+    return "libtank3d_env.so"
 
 
 def _validate_num_envs(num_envs: int) -> int:
@@ -31,7 +41,7 @@ def _validate_num_envs(num_envs: int) -> int:
 def _load_lib(lib_path: str | os.PathLike[str] | None = None) -> ctypes.CDLL:
     global _NIM_INITIALIZED
     if lib_path is None:
-        lib_path = Path(__file__).resolve().parent / "build" / "libtank3d_env.so"
+        lib_path = Path(__file__).resolve().parent / "build" / _default_lib_name()
     lib = ctypes.CDLL(str(lib_path))
 
     # Nimony 6.0.0 requires NimMain() once on the calling OS thread before any

@@ -109,11 +109,99 @@ Rather than relying on runtime assertions or defensive null checks, this repo en
 
 ## Quick Start
 
-Requires [Nimony 6.0.0](https://nimony.org/download.html) on `PATH` (or download a pre-built release from [Releases](https://github.com/gavmor/nimony-tank3d-rl/releases/latest), or open `play.html` directly in any browser).
+Download a pre-built release from [Releases](https://github.com/gavmor/nimony-tank3d-rl/releases/latest), open `play.html` directly in any browser, or build from source using the per-OS prerequisites below.
+
+### Compiler Requirement (Nimony 6.0.0)
+
+- **Pinned & CI-verified build:** **`nimony 6.0.0-a02d1c5c4`** on `PATH` (from [`nightly-6.0.0-a02d1c5c4`](https://github.com/nim-lang/nimony-website/releases/tag/nightly-6.0.0-a02d1c5c4): `nimony-6.0.0-a02d1c5c4-linux_amd64.tar.xz`, `macos_arm64.tar.xz`, or `windows_amd64.zip`). Newer Nimony 6.0.0 nightlies may work, but CI enforces exact strict-non-nil / NIF-plugin compatibility against `6.0.0-a02d1c5c4`.
+- **Production backend (`nimony c`) vs native backend (`nimony n`):** All production builds, clients, and shared libraries use **`nimony c`** (C backend with `-ffp-contract=off` and `--cpuPreset:x86-64-v3` on `x86_64`). The experimental native backend (`nimony n`, `make ppo-native-n`) supports executables only (no `--app:lib`) and must not be passed `--cpuPreset:x86-64-v3` (see issue `#1`).
 
 > **CPU Baseline (`x86_64` releases):** Prebuilt Linux and Windows `x86_64` bundles target **`x86-64-v3`** (AVX2, BMI1/BMI2; Intel Haswell 2013+ / AMD Excavator 2015+) with `-ffp-contract=off` (0 FMA, 0 AVX-512), verified per release by `scripts/check_cpu_baseline.py`.
 > The `x86-64-v3` requirement comes from the compiled Nimony client/RL binaries (bundled `libSDL3` uses runtime CPU dispatch and `libenet` is `x86-64-v1`); a Vulkan 1.1+ (Linux/Windows) or Direct3D 12 (Windows) GPU driver is required for 3D rendering.
 > To build from source for older `x86_64` CPUs without AVX2/BMI2, override the preset with `make C_PRESET="" lib rollback client client-hud client-audio client-full`.
+
+### Prerequisites by OS (System Packages vs `make deps`)
+
+**What `make deps` (`scripts/build_deps.sh`) builds automatically:**
+- **SDL3 `3.4.22`** into `$SDL3_PREFIX` (default `$HOME/sdl3` on Linux/macOS; on Windows MSYS2 it uses the preinstalled `/ucrt64` package from `mingw-w64-ucrt-x86_64-sdl3`)
+- **Dear ImGui `v1.93.1`** (`libimgui_sdl3.a`), **miniaudio `0.11.26`** (`libminiaudio_tank.a`), and **cgltf `v1.15`** (`libgltf_tank.a`) into `$DEPS_DIR/lib` (default `$HOME/deps/lib`)
+- **ENet `v1.3.18`** (`libenet.a` + `$DEPS_DIR/include/enet/enet.h`) **on Windows MSYS2 only**
+
+**What `make deps` does NOT install (must be installed via host package manager):**
+- **ENet on Linux & macOS:** `libenet-dev` (Ubuntu/Debian) or `brew install enet` (macOS) — required by `rollback`, `client*`, `wan-test`, and network tests.
+- **Shader compilers:** `glslangValidator` (`glslang-tools` / `glslang`) or `glslc` (`shaderc`) is **required** for Vulkan SPIR-V (`.spv`). `spirv-cross` is **optional on Linux** but **required on macOS** (Metal `.msl`) and **Windows** (HLSL intermediate for DXIL). `dxc` (Windows 10/11 SDK `dxc.exe`) is **optional** for Direct3D 12 `.dxil` locally and required in Windows CI/release builds.
+- **OpenBLAS:** `libopenblas-dev` (Linux) — **optional** for clients; **required** for `ppo-blas`, `ppo-blas-256`, `ppo-bench`, `ppo-selfplay`, `test-wave4-ppo`, and `test-wave4-selfplay`.
+- **Python 3:** **Required** for `test-invariants` / `check-flmm`, `bench`, `test-vec-env`, `test-ctypes-env`, `test-train-ppo-py`, `test-play-html`, `ppo-torch` (plus PyTorch), and `play`.
+- **Node.js (`node`):** **Optional** — required only for `test-play-html` / `test-wave5`.
+
+#### Linux (Ubuntu 24.04 / Debian — matches CI)
+
+```bash
+# Required for `make deps`, `make client*`, `make rollback`, `make shaders`, `make test-invariants`
+sudo apt-get update
+sudo apt-get install -y \
+  build-essential cmake ninja-build pkg-config curl python3 \
+  libenet-dev libvulkan-dev glslang-tools \
+  libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+  libxi-dev libxfixes-dev libxss-dev libxtst-dev \
+  libwayland-dev libxkbcommon-dev libdecor-0-dev libegl-dev
+
+# Optional: OpenBLAS PPO targets, offscreen llvmpipe Vulkan, release packaging & showcase video, play.html tests
+sudo apt-get install -y \
+  libopenblas-dev mesa-vulkan-drivers vulkan-tools patchelf ffmpeg nodejs
+```
+
+#### macOS (Apple Silicon `arm64`, Metal — matches CI)
+
+```bash
+xcode-select --install                                    # clang, clang++, make, ar, python3
+brew install enet glslang spirv-cross cmake ninja         # ENet + SPIR-V/Metal shader compilers + SDL3 build tools
+```
+
+> **Note (macOS local execution):** When running locally compiled client binaries outside a packaged release bundle, set `export DYLD_LIBRARY_PATH="${SDL3_PREFIX:-$HOME/sdl3}/lib:/opt/homebrew/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"` so `dyld` resolves `libSDL3.dylib`.
+
+#### Windows (MSYS2 `UCRT64`, `x86_64`, Vulkan/DX12 — matches CI)
+
+Open the **MSYS2 UCRT64** shell and install the exact CI package set plus GNU `make`:
+
+```bash
+pacman -S --needed \
+  make \
+  mingw-w64-ucrt-x86_64-gcc \
+  mingw-w64-ucrt-x86_64-sdl3 \
+  mingw-w64-ucrt-x86_64-glslang \
+  mingw-w64-ucrt-x86_64-spirv-cross \
+  mingw-w64-ucrt-x86_64-python
+```
+
+Install Nimony `6.0.0-a02d1c5c4` (`nimony-6.0.0-a02d1c5c4-windows_amd64.zip`) into `C:\nimony`, then run the same portable Make targets as Linux/macOS:
+
+```bash
+export PATH="/c/nimony/bin:$PATH"
+# Optional: Windows 10/11 SDK dxc.exe is auto-detected by `make shaders` under
+# '/c/Program Files (x86)/Windows Kits/10/bin/*/x64/dxc.exe' (or set DXC=/path/to/dxc.exe)
+# for Direct3D 12 .dxil shaders; Vulkan .spv shaders build without dxc.exe.
+
+make deps                                                 # Builds ImGui, miniaudio, cgltf & static ENet 1.3.18 into $DEPS_DIR
+make rollback client client-hud client-audio client-full  # Emits build/*.exe (runs enet_rollback.exe)
+make test-cross-os-hash                                   # Cross-OS deterministic simulation hash probe
+make test-invariants                                      # 16 compile-time proofs + 5/5 FLMM gate
+make client-net-test client-net-test-full client-net-auth-test client-wan-test
+make release-pkg VERSION=local                            # Packages & verifies portable Windows .zip
+```
+
+### Dependency Discovery Precedence (`SDL3_PREFIX` & `DEPS_DIR`)
+
+`Makefile` and `scripts/build_deps.sh` share one consistent prefix contract:
+
+- **`DEPS_DIR`** defaults to `$(HOME)/deps`, automatically deriving `DEPS_INC ?= $(DEPS_DIR)/include` (added to `CPATH`, including MSYS2 ENet `<enet/enet.h>`) and `DEPS_LIB ?= $(DEPS_DIR)/lib` (added to `LIBRARY_PATH`). Running `DEPS_DIR=/custom/deps make deps` followed by `DEPS_DIR=/custom/deps make client-full` discovers both headers and static archives automatically without exporting `DEPS_LIB` separately; explicit `DEPS_INC` / `DEPS_LIB` overrides still take precedence.
+- **`SDL3_PREFIX`** resolves in strict priority order so a system `pkg-config sdl3` never silently overrides the pinned SDL `3.4.22` installed by `make deps`:
+  1. **Explicit `SDL3_PREFIX`** (CLI or environment override — also forwarded to `make deps`)
+  2. **Pinned local prefix `$(HOME)/sdl3`** (selected whenever `$(HOME)/sdl3/include/SDL3/SDL.h` exists)
+  3. **System `pkg-config --variable=prefix sdl3`** fallback (expects SDL 3.2+ / 3.4+; to force a system install when `$(HOME)/sdl3` exists, pass `SDL3_PREFIX="$(pkg-config --variable=prefix sdl3)"`)
+  4. **Platform fallback** (`/ucrt64` on MSYS2/MINGW, `$(BREW_PREFIX)` on macOS, `/usr` on Linux)
+
+### Build, Play & Verify (Linux / macOS)
 
 ```bash
 # 0. Build pinned native dependencies (SDL 3.4.22, ImGui v1.93.1, miniaudio 0.11.26, cgltf 1.15)
@@ -143,7 +231,7 @@ make client-net-test                              # 2-process bit-exact ENet rol
 make client-net-test-full                         # 2-process rollback + spatial audio deduplication
 make client-net-auth-test                         # Mismatched room-code rejection + matching-code parity (filter test, not security)
 make client-wan-test                              # 1,200f WAN jitter/loss/skew + desync detector + .rep roundtrip
-make release-pkg VERSION=local                    # Build & smoke-test portable Linux tarball
+make release-pkg VERSION=local                    # Build & smoke-test portable OS release archive
 
 # 4. Train PPO in Nimony (sharded 1T OpenBLAS or zero-dep scalar)
 make ppo-selfplay                                 # 2-tank competitive Hid=256 self-play PPO (4x B=256 ||<)
@@ -157,6 +245,24 @@ make rollback                                     # Headless ENet UDP + memcpy r
 # 5. Browser fallback (zero native deps)
 make play                                         # serves play.html on http://localhost:8080/play.html
 ```
+
+### Target / Platform Support Matrix
+
+| Make Target(s) | Linux `x86_64` | macOS `arm64` | Windows MSYS2 `UCRT64` | Notes / Extra Dependencies |
+| :--- | :---: | :---: | :---: | :--- |
+| `deps`, `shaders`, `client`, `client-hud`, `client-audio`, `client-full` | CI-verified | CI-verified | CI-verified | Emits `build/tank_client*` on Unix, `build/tank_client*.exe` on Windows |
+| `rollback`, `wan-test`, `test-cross-os-hash`, `test-invariants`, `check-flmm` | CI-verified | CI-verified | CI-verified | `test-invariants` / `check-flmm` require Python 3 |
+| `client-net-test`, `client-net-test-full`, `client-net-auth-test`, `client-wan-test` | CI-verified | CI-verified | CI-verified | Loopback 2-peer ENet + `.rep` tests (run via POSIX/MSYS2 bash) |
+| `release-pkg` | CI-verified | CI-verified | CI-verified | Dispatches to `package_release.sh` (Linux, needs `patchelf`), `package_release_macos.sh`, or `package_release_win.sh` |
+| `lib` (default `all`), `bench`, `test-ctypes-env`, `test-vec-env` | CI-verified | Portable | Portable | Emits `libtank3d_env.{so,dylib,dll}` & auto-loads in `tank3d_env.py`; CI currently verifies Linux |
+| `ppo-blas`, `ppo-blas-256`, `ppo-bench`, `ppo-selfplay`, `test-wave4-ppo`, `test-wave4-selfplay` | CI-verified | Requires OpenBLAS | Requires OpenBLAS | Links `-lopenblas` (`libopenblas-dev` on Linux) |
+| `ppo-torch` | Supported | Portable | Portable | Requires Python 3 + PyTorch + `make lib` |
+| `es`, `ppo-native`, `soil-sweep`, `test-ppo-loader`, `test-wave4-ars`, `test-wave5-physics`, `test-train-ppo-py`, `play` | Supported | Supported | Supported | Zero native graphics/BLAS deps (`test-train-ppo-py` & `play` need Python 3) |
+| `ppo-native-n` | Experimental | Experimental | Experimental | `nimony n` native backend (executables-only, no `--cpuPreset`) |
+| `test-wave1`, `test-wave2`, `test-gltf-nodes`, `test-wave5-graphics-audio` | CI-verified | Portable | Portable | Requires `make deps` + ENet + shaders; CI currently runs on Linux |
+| `test-play-html`, `test-wave5` | CI-verified | Supported | Supported | Requires Python 3 + Node.js (`node`) |
+| `client-shot`, `release-video` | CI-verified | Linux-oriented | Linux-oriented | Offscreen Vulkan (`SDL_VIDEODRIVER=offscreen`, `llvmpipe`/GPU); `release-video` requires `ffmpeg` |
+| `test-wave6-makefile` | CI-verified | Supported | Supported | Isolated `make -n` portability & dependency-precedence regression suite |
 
 ---
 
