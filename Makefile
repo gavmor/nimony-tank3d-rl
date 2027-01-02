@@ -190,7 +190,7 @@ client-net-auth-test: client
 
 client-wan-test: client
 	@mkdir -p build
-	$(NIMONY) c --opt:speed $(C_PRESET) -o:build/wan_test wan_test.nim
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) -o:build/wan_test wan_test.nim
 	./build/wan_test
 	rm -f build/ci_match.rep build/wan_host.log build/wan_join.log build/wan_rep.log; \
 	  $(CLIENT_BIN) --host 17428 --input-delay:1 --record-rep:build/ci_match.rep --max-frames:240 > build/wan_host.log 2>&1 & \
