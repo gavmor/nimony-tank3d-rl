@@ -28,6 +28,7 @@ type
     audioImpacts*: uint32
     frameAdv*: float32
     desyncDetected*: bool
+    desyncFrame*: int32
 
   MenuIntent* = enum
     miNone
@@ -91,6 +92,7 @@ proc lobbyStatusLabel*(s: NetSession): string =
   of npActive: "ENet Rollback ACTIVE (P" & $(int(s.localPlayer) + 1) & ")"
   of npFinished: "RACE FINISHED (Winner: P" & $(int(s.finWinner) + 1) & ")"
   of npTimedOut: "Timed out: " & s.reason
+  of npAborted: "ABORTED@f=" & $s.abortFrame & ": " & s.abortReason
 
 when defined(hud):
   proc drawLobbyModalContent(session: NetSession) =
@@ -127,6 +129,11 @@ when defined(hud):
     of npTimedOut:
       var h1 = "LOBBY TIMED OUT"
       var h2 = "Reason: " & session.reason
+      igTextUnformatted(toCString(h1)); igSeparator()
+      igTextUnformatted(toCString(h2))
+    of npAborted:
+      var h1 = "MATCH ABORTED (Frame " & $session.abortFrame & ")"
+      var h2 = "Reason: " & session.abortReason
       igTextUnformatted(toCString(h1)); igSeparator()
       igTextUnformatted(toCString(h2))
     of npMenu, npOffline, npActive, npFinished:
@@ -217,7 +224,7 @@ proc prepareClientHud*(headless: bool; cmd: ptr SDL_GPUCommandBuffer; tw, th: ui
       drawMainMenuModal(menuBufs, actions, tw, th)
     of npOffline, npActive:
       drawTopRaceBanner(rs, localSlot, tw)
-    of npWaitingForPeer, npConnecting, npCountdown, npTimedOut:
+    of npWaitingForPeer, npConnecting, npCountdown, npTimedOut, npAborted:
       let mw = 480.0'f32
       let mh = 210.0'f32
       igSetNextWindowPos((float32(tw) - mw) * 0.5'f32, (float32(th) - mh) * 0.5'f32)

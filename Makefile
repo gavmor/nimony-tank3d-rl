@@ -14,7 +14,7 @@ SDL3_PREFIX ?= $(shell if pkg-config --exists sdl3 2>/dev/null; then pkg-config 
 DEPS_LIB ?= $(shell if [ -d "$$HOME/deps/lib" ]; then echo "$$HOME/deps/lib"; fi)
 BREW_PREFIX ?= $(shell if [ -d "/opt/homebrew" ]; then echo "/opt/homebrew"; fi)
 
-.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test test-vec-env test-sdl3-abi test-cgltf test-wave1-client test-wave1 check-flmm deps test-invariants release-pkg release-video play clean
+.PHONY: all lib bench es ppo-native ppo-blas ppo-blas-256 ppo-bench ppo-selfplay ppo-native-n ppo-torch rollback shaders client client-hud client-audio client-full client-shot client-net-test client-net-test-full client-net-auth-test client-wan-test test-vec-env test-sdl3-abi test-cgltf test-wave1-client test-wave1 test-audio-dedup test-wave2-net test-wave2-replay test-wave2-events test-wave2 check-flmm deps test-invariants release-pkg release-video play clean
 
 all: lib
 
@@ -183,6 +183,28 @@ test-wave1-client: client
 	test ! -e build/ci_gpu_fail.ppm
 
 test-wave1: test-vec-env test-sdl3-abi test-cgltf test-wave1-client
+
+test-audio-dedup:
+	@mkdir -p build
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_audio_dedup -d:audio -p:. -o:build/test_audio_dedup tests/test_audio_dedup.nim
+	./build/test_audio_dedup
+
+test-wave2-net:
+	@mkdir -p build
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave2_net -p:. -o:build/test_wave2_net tests/test_wave2_net.nim
+	./build/test_wave2_net
+
+test-wave2-replay: client
+	@mkdir -p build
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave2_replay -p:. -o:build/test_wave2_replay tests/test_wave2_replay.nim
+	./build/test_wave2_replay
+
+test-wave2-events:
+	@mkdir -p build
+	$(CLIENT_ENV) $(NIMONY) c --opt:speed $(C_PRESET) --nimcache:build/nc_wave2_events -d:audio -p:. -o:build/test_wave2_events tests/test_wave2_events.nim
+	./build/test_wave2_events
+
+test-wave2: test-audio-dedup test-wave2-net test-wave2-replay test-wave2-events
 
 check-flmm:
 	$(PYTHON) scripts/check_flmm.py --min-stars 5 --max-h-pct 0.0 --max-vh-pct 0.0

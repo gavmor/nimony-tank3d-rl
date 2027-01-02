@@ -119,13 +119,17 @@ jobs:
         run: |
           make test-wave1
 
+      - name: Run Wave 2 rollback, WAN, replay & event reconciliation tests
+        run: |
+          make test-wave2
+
       - name: Verify offscreen Vulkan SDL_gpu + Dear ImGui render (llvmpipe)
         run: |
           SDL_VIDEODRIVER=offscreen ./build/tank_client_full \
             --cam:overview --headless-shot:build/ci_overview.ppm --steps:180
           test -s build/ci_overview.ppm
 
-      - name: Verify live 2-peer ENet .passive lobby, room-token auth, WAN rollback, .rep replays & audio dedup
+      - name: Verify live 2-peer ENet .passive lobby, room-code filter, WAN rollback, .rep replays & audio dedup
         run: |
           make client-net-test
           make client-net-test-full
@@ -404,7 +408,7 @@ jobs:
           - Nimony \`6.0.0\` strict non-nil build (zero \`lenientnils\`) + live NIF compiler plugin (\`plugins/check_sim_purity.nim\`) on **Linux**, **macOS arm64**, and **Windows x86_64**
           - All **7** negative compile-time invariant proofs + **5/5 FLMM** maintainability gate on all 3 OS targets
           - Self-play \`Hid=256\` PPO acceptance (\`74/100\` paired P0+P1 win rate vs solo \`Hid=48\`, \`5.96e-8\` scalar/BLAS parity)
-          - Bit-exact 2-peer ENet rollback, room-token auth, WAN jitter/loss + desync detector, \`.rep\` deterministic replay, and 450-frame offscreen Vulkan \`SDL_gpu\` + Dear ImGui + 1024×1024 PCF shadow DR-PPO duel video render
+          - Bit-exact 2-peer ENet rollback, room-code filter, WAN jitter/loss + desync detector, \`.rep\` deterministic replay, and 450-frame offscreen Vulkan \`SDL_gpu\` + Dear ImGui + 1024×1024 PCF shadow DR-PPO duel video render
           EOF
 
           gh release create "$TAG" \

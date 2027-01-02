@@ -304,6 +304,8 @@ proc flushDueOutbound(p: var PeerNode; tick: int32) =
                                     ENET_PACKET_FLAG_UNSEQUENCED)
       doAssert epkt != nil, "enet_packet_create failed"
       let rc = enet_peer_send(p.remotePeer, 0'u8, epkt)
+      if rc < 0:
+        enet_packet_destroy(epkt)
       doAssert rc == 0, "enet_peer_send failed"
       p.pending[i].active = false
       p.pktsSentWire += 1

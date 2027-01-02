@@ -37,6 +37,7 @@ type
     npActive
     npFinished
     npTimedOut
+    npAborted
 
   NetSession* = object
     case phase*: NetPhase
@@ -67,6 +68,9 @@ type
       finRematchReady*: array[2, bool]
     of npTimedOut:
       reason*: string
+    of npAborted:
+      abortFrame*: int32
+      abortReason*: string
 
 # --- 2. Frame Scheduler (`nextTick` + `stepScheduler`) ---------------------
 
@@ -97,6 +101,35 @@ proc disconnectReasonText(data: uint32; fallback: string): string =
   else:
     fallback
 
+proc rejectExtraPeer*(ev: ENetEvent; selectedPeer: ptr ENetPeer) {.inline.} =
+  ## Immediately rejects any ENet peer other than `selectedPeer` without letting it affect the match.
+  let ep = ev.peer
+  if ep != nil and ep != selectedPeer:
+    enet_peer_disconnect_now(ep, DisconnectBadRoomToken)
+
+proc abortActiveSession*(s: var NetSession; frame: int32; reason: string) =
+  ## Cleanly tears down an active ENet session and enters `npAborted` with an explicit frame and reason.
+  if s.phase == npActive:
+    enet_peer_disconnect(s.peer, 0'u32)
+    enet_host_flush(s.host)
+    enet_host_destroy(s.host)
+    enet_deinitialize()
+  s = NetSession(phase: npAborted, abortFrame: frame, abortReason: reason)
+
+proc handleCountdownEvent(ev: ENetEvent; peer: ptr ENetPeer; msg: var string): bool =
+  ## Returns true only when the selected `peer` disconnects during countdown.
+  if ev.`type` == ENET_EVENT_TYPE_CONNECT:
+    rejectExtraPeer(ev, peer)
+  elif ev.`type` == ENET_EVENT_TYPE_DISCONNECT:
+    if ev.peer == peer:
+      msg = disconnectReasonText(ev.data, "Peer dropped during countdown")
+      return true
+  elif ev.`type` == ENET_EVENT_TYPE_RECEIVE:
+    let pkt = ev.packet
+    if pkt != nil: enet_packet_destroy(pkt)
+    rejectExtraPeer(ev, peer)
+  result = false
+
 proc runCountdown*(sched: ptr TickScheduler; session: ptr NetSession;
                    host: ptr ENetHost; peer: ptr ENetPeer;
                    localPlayer: uint8;
@@ -110,15 +143,12 @@ proc runCountdown*(sched: ptr TickScheduler; session: ptr NetSession;
     for _ in 0 ..< int(ticksPerSec):
       var ev = default(ENetEvent)
       while enet_host_service(host, addr ev, 0'u32) > 0:
-        if ev.`type` == ENET_EVENT_TYPE_DISCONNECT:
-          let msg = disconnectReasonText(ev.data, "Peer dropped during countdown")
+        var msg = ""
+        if handleCountdownEvent(ev, peer, msg):
           enet_host_destroy(host)
           enet_deinitialize()
           session[] = NetSession(phase: npTimedOut, reason: msg)
           return
-        if ev.`type` == ENET_EVENT_TYPE_RECEIVE:
-          let pkt = ev.packet
-          if pkt != nil: enet_packet_destroy(pkt)
       nextTick(sched)
     sec -= 1'i32
 
@@ -158,6 +188,26 @@ proc runHostLobby*(sched: ptr TickScheduler; session: ptr NetSession;
   enet_deinitialize()
   session[] = NetSession(phase: npTimedOut, reason: "No peer joined in time")
 
+type
+  JoinEventAction = enum
+    jeaIgnore, jeaConnected, jeaDisconnected
+
+proc handleJoinEvent(ev: ENetEvent; peer: ptr ENetPeer; msg: var string): JoinEventAction =
+  result = jeaIgnore
+  if ev.`type` == ENET_EVENT_TYPE_CONNECT:
+    let connPeer = ev.peer
+    if connPeer != nil and connPeer != peer:
+      enet_peer_disconnect_now(connPeer, DisconnectBadRoomToken)
+    else:
+      result = jeaConnected
+  elif ev.`type` == ENET_EVENT_TYPE_DISCONNECT:
+    if ev.peer == nil or ev.peer == peer:
+      msg = disconnectReasonText(ev.data, "Disconnected by host during handshake")
+      result = jeaDisconnected
+  elif ev.`type` == ENET_EVENT_TYPE_RECEIVE:
+    let pkt = ev.packet
+    if pkt != nil: enet_packet_destroy(pkt)
+
 proc runJoinLobby*(sched: ptr TickScheduler; session: ptr NetSession;
                    host: ptr ENetHost; peer: ptr ENetPeer;
                    timeoutMs: int32 = 10_000'i32;
@@ -170,17 +220,13 @@ proc runJoinLobby*(sched: ptr TickScheduler; session: ptr NetSession;
     )
     var ev = default(ENetEvent)
     while enet_host_service(host, addr ev, 0'u32) > 0:
-      if ev.`type` == ENET_EVENT_TYPE_CONNECT:
-        let connPeer = ev.peer
-        if connPeer != nil:
-          runCountdown(sched, session, host, connPeer, localPlayer = 1'u8,
-                       countdownSecs = countdownSecs, ticksPerSec = ticksPerSec)
-        else:
-          runCountdown(sched, session, host, peer, localPlayer = 1'u8,
-                       countdownSecs = countdownSecs, ticksPerSec = ticksPerSec)
+      var msg = ""
+      let act = handleJoinEvent(ev, peer, msg)
+      if act == jeaConnected:
+        runCountdown(sched, session, host, peer, localPlayer = 1'u8,
+                     countdownSecs = countdownSecs, ticksPerSec = ticksPerSec)
         return
-      elif ev.`type` == ENET_EVENT_TYPE_DISCONNECT:
-        let msg = disconnectReasonText(ev.data, "Disconnected by host during handshake")
+      elif act == jeaDisconnected:
         enet_host_destroy(host)
         enet_deinitialize()
         session[] = NetSession(phase: npTimedOut, reason: msg)
@@ -202,8 +248,32 @@ proc sendRematchSignal*(s: var NetSession) =
     var magic = RematchMagic
     let pkt = enet_packet_create(addr magic, uint(sizeof(uint32)), ENET_PACKET_FLAG_RELIABLE)
     if pkt != nil:
-      discard enet_peer_send(p, 1'u8, pkt)
-      enet_host_flush(h)
+      if enet_peer_send(p, 1'u8, pkt) < 0:
+        enet_packet_destroy(pkt)
+        echo "WARN: enet_peer_send failed for rematch signal"
+      else:
+        enet_host_flush(h)
+
+proc handleFinishedEvent(s: var NetSession; ev: ENetEvent; p: ptr ENetPeer): bool =
+  ## Processes one ENet event during `npFinished`. Returns true if the selected peer disconnected.
+  if ev.`type` == ENET_EVENT_TYPE_CONNECT:
+    rejectExtraPeer(ev, p)
+  elif ev.`type` == ENET_EVENT_TYPE_RECEIVE:
+    let pkt = ev.packet
+    if pkt != nil:
+      if ev.peer == p:
+        let pData = pkt.data
+        if pData != nil and int(pkt.dataLength) == sizeof(uint32):
+          let magic = cast[ptr uint32](pData)[]
+          if magic == RematchMagic:
+            s.finRematchReady[1 - int(s.finLocalPlayer)] = true
+      else:
+        rejectExtraPeer(ev, p)
+      enet_packet_destroy(pkt)
+  elif ev.`type` == ENET_EVENT_TYPE_DISCONNECT:
+    if ev.peer == p:
+      return true
+  result = false
 
 proc pollFinishedRematch*(s: var NetSession; sched: ptr TickScheduler;
                           sessionPtr: ptr NetSession; cdTicksPerSec: int32): bool =
@@ -222,16 +292,7 @@ proc pollFinishedRematch*(s: var NetSession; sched: ptr TickScheduler;
   if h == nil or p == nil: return false
   var ev = default(ENetEvent)
   while enet_host_service(h, addr ev, 0'u32) > 0:
-    if ev.`type` == ENET_EVENT_TYPE_RECEIVE:
-      let pkt = ev.packet
-      if pkt != nil:
-        let pData = pkt.data
-        if pData != nil and int(pkt.dataLength) == sizeof(uint32):
-          let magic = cast[ptr uint32](pData)[]
-          if magic == RematchMagic:
-            s.finRematchReady[1 - int(s.finLocalPlayer)] = true
-        enet_packet_destroy(pkt)
-    elif ev.`type` == ENET_EVENT_TYPE_DISCONNECT:
+    if handleFinishedEvent(s, ev, p):
       enet_host_destroy(h); enet_deinitialize()
       s = NetSession(phase: npTimedOut, reason: "Peer left after race finish")
       return false
@@ -244,7 +305,7 @@ proc pollFinishedRematch*(s: var NetSession; sched: ptr TickScheduler;
 
 proc shutdownSession*(s: var NetSession) =
   case s.phase
-  of npMenu, npOffline, npTimedOut:
+  of npMenu, npOffline, npTimedOut, npAborted:
     discard
   of npWaitingForPeer:
     enet_host_destroy(s.hostWait); enet_deinitialize()
