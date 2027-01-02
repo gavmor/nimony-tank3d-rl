@@ -465,14 +465,22 @@ proc connectLoopbackHosts(): LoopbackPair =
 proc runLoopbackMatch(peerA, peerB: ptr PeerNode; settleTicks: var int32): float64 =
   let tRunStart = getMonoTime().ticks
   var tick = 0'i32
+  var paceWaits = 0'i32
   settleTicks = 0'i32
   while peerA.confirmedFrame < int32(TotalFrames) or peerB.confirmedFrame < int32(TotalFrames):
     flushDueOutbound(peerA[], tick)
     flushDueOutbound(peerB[], tick)
-    let svcTimeout = if tick >= int32(TotalFrames): 1'u32 else: 0'u32
+    let leadA = peerA.curFrame - peerA.confirmedFrame
+    let leadB = peerB.curFrame - peerB.confirmedFrame
+    let nearRingCap = (leadA >= int32(RingSize - 4)) or (leadB >= int32(RingSize - 4))
+    let svcTimeout = if tick >= int32(TotalFrames) or nearRingCap: 1'u32 else: 0'u32
     drainIncomingAndRollback(peerA[], svcTimeout)
     drainIncomingAndRollback(peerB[], svcTimeout)
     if tick < int32(TotalFrames):
+      if nearRingCap:
+        paceWaits += 1'i32
+        doAssert paceWaits < 200'i32, "Timed out waiting for loopback UDP delivery before ring cap!"
+        continue
       advanceLocalFrame(peerA[], tick)
       advanceLocalFrame(peerB[], tick)
     else:
