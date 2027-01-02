@@ -31,7 +31,7 @@ A [Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation, RL t
    - **WASD+Mouse + `SDL_Gamepad` + Twin-Stick** controls with rollback-safe `SimFrame` rumble haptics (`gamepad.nim`).
 3. **WAN-Hardened Deterministic ENet UDP Rollback & `.rep` Replays (`enet_rollback.nim`, `match_coro.nim`, `wan_replay.nim`, `wan_test.nim`)**
    - `76 LOC` pure `importc` to `libenet`, flat value-type `WorldState` (`1.20 µs` `memcpy` snapshots, `16.79 µs` 8-frame re-sim, `1.0 KB/s` wire bandwidth).
-   - Non-blocking 30 Hz `.passive` coroutine match lifecycle (`npMenu → npWaitingForPeer / npConnecting → npCountdown → npActive → npFinished → rematch`), channel-1 reliable room-token & protocol handshake (`--room:<passphrase>`), GGPO `--input-delay:0..4` + clock-drift pacing, periodic 60-frame `SimFrame` FNV-1a64 desync detector, and portable `.rep` deterministic replays (`--record-rep` / `--play-rep`).
+   - Non-blocking 30 Hz `.passive` coroutine match lifecycle (`npMenu → npWaitingForPeer / npConnecting → npCountdown → npActive → npFinished → rematch`), deterministic 32-bit FNV-1a room-code & protocol-version filter in ENet `CONNECT` `data` (`--room:<code>`, non-cryptographic — see [Threat Model](#multiplayer-networking--room-code-threat-model)), GGPO `--input-delay:0..4` + clock-drift pacing, periodic 60-frame `SimFrame` FNV-1a64 desync detector on reliable channel 1, and portable `.rep` deterministic replays (`--record-rep` / `--play-rep`).
 4. **Playable 3D WebGL Browser Racer (`play.html`)**, **pure-Nimony ARS (`tank3d_multilap.nim`)**, **C-ABI `.so` + PyTorch PPO (`tank3d_vec_env.nim`, `train_ppo.py`)**, and **MuJoCo 4.2.0 PoC (`examples/mujoco_backend/`)**.
 
 ---
@@ -41,7 +41,7 @@ A [Nimony 6.0.0](https://nimony.org/) **6-DOF 3D tracked tank** simulation, RL t
 Rather than relying on runtime assertions or defensive null checks, this repo encodes its core safety and determinism invariants directly in Nimony 6.0.0's type system and compiler pipeline — verified on every commit by `make test-invariants` (all **7** negative compile-time proofs + **`5/5` FLMM** maintainability gate):
 
 1. **Zero `lenientnils` Repo-Wide:** Strict non-nil `ptr` / `cstring` enforced across all `.nim` modules. Fallible C constructors (`SDL_CreateGPUDevice`, `ma_shim_engine_create`, `SDL_OpenGamepad`) return `nil ptr T`, are narrowed once at the boundary into `GpuSession` / `NetSession` / `AudioState` / `GamepadHandle`, and every internal proc takes guaranteed non-nil `ptr T`.
-2. **`.passive` Coroutines (`match_coro.nim`):** Linear, non-blocking 30 Hz state machines (`delay()` + `suspend()` on a 1-slot `TickScheduler`) driving the ENet `--host`/`--join` handshake, room-token verification, 3-2-1 countdown, timeout transitions, and post-match rematch voting without blocking the 60–144 Hz SDL3 render loop.
+2. **`.passive` Coroutines (`match_coro.nim`):** Linear, non-blocking 30 Hz state machines (`delay()` + `suspend()` on a 1-slot `TickScheduler`) driving the ENet `--host`/`--join` handshake, room-code/protocol-version filtering, 3-2-1 countdown, timeout transitions, and post-match rematch voting without blocking the 60–144 Hz SDL3 render loop.
 3. **Compile-Time Mono Spatial Audio (`miniaudio.nim`):** `MonoPcm*[N: static int]` enforces mono-only 3D buffers at compile time (CTFE-baked into `.rodata`), move-only RAII (`=copy {.error.}`, `=wasMoved`, `=destroy`) locks down `SpatialVoice` & `VoicePool[N]` (`cursor: range[0..N-1]`), and attenuation `Meters` rolloff derives directly from `GridW * CellSize`.
 4. **Move-Only RAII Gamepad & Haptics (`gamepad.nim`):** `GamepadHandle` deletes `=copy` (`{.error.}`) and auto-closes via `=destroy`, while rumble impulses deduplicate against `SimFrame` watermarks so ENet rollbacks never double-rumble.
 5. **Definition-Site Checked Concepts (`ppo_policy.nim`, `client_sim.nim`):** `Policy` (`decide(p, obs)`) and `SimBackend` (`stepSim`, `snapshotSim`, `stateHash`, `currentFrame`) monomorphize with zero vtable overhead and fail at definition/instantiation if any backend or policy drifts.
@@ -78,7 +78,7 @@ Rather than relying on runtime assertions or defensive null checks, this repo en
 | `cgltf.nim` / `assets/tank.glb` | Thin `cgltf.h` v1.15 loader (`third_party/cgltf_shim.c`) + CC0 procedural glTF 2.0 articulated tank generator (`scripts/gen_tank_glb.py`) |
 | `vfx.nim` | Pure client-side stack-allocated (`array[256, Particle]`) mud spray, muzzle flash, and HE smoke/ember VFX synced to `SimFrame` |
 | `gamepad.nim` | Move-only RAII `SDL_Gamepad` hot-plug controller (WASD-style + twin-stick) & rollback-safe `SimFrame` rumble haptics |
-| `match_coro.nim` | Exhaustive `NetSession` sum type + non-blocking 30 Hz `.passive` coroutine lobby, room-token auth, 3-2-1 countdown, and rematch voting |
+| `match_coro.nim` | Exhaustive `NetSession` sum type + non-blocking 30 Hz `.passive` coroutine lobby, deterministic 32-bit FNV-1a room-code/protocol filter (non-cryptographic), 3-2-1 countdown, and rematch voting |
 | `wan_replay.nim` / `wan_test.nim` | GGPO `--input-delay`, clock-drift pacing, 60-frame FNV-1a64 desync detector, `.rep` replay recorder/player, and 1,200-frame simulated WAN stress test |
 | `ppo_policy.nim` | Definition-site checked `Policy` concept + loader for legacy headerless (`Hid=48`/`Hid=256`) and versioned `PPO2` duel weights |
 | `train_ppo.nim` / `train_selfplay.nim` | Solo PPO trainer (`-d:useBlas -d:blasParChunks -d:hid256`) and 2-tank competitive self-play PPO trainer (`assets/ppo_weights_h256_duel.bin`) |
@@ -87,6 +87,7 @@ Rather than relying on runtime assertions or defensive null checks, this repo en
 | `shaders/` | GLSL 450 shaders (`terrain.{vert,frag}`, `mesh.{vert,frag}`, `shadow.frag`) compiled to `.spv`, `.msl`, and `.dxil` |
 | `plugins/check_sim_purity.nim` | Live Nimony NIF compiler plugin enforcing allocation/IO/GPU purity inside `deterministicSim:` |
 | `scripts/` | `build_deps.sh`, `compile_shaders.sh`, `test_invariants.sh`, `check_flmm.py`, `gen_tank_glb.py`, `package_release{,_macos,_win}.sh` |
+| `docs/threat_model.md` | Multiplayer networking & `--room:<code>` threat model, exact non-guarantees, plaintext logging behavior, and LAN/VPN deployment guidance |
 | `.github/workflows/ci-release.yml` | 3-OS CI & automated release pipeline (`ubuntu-24.04`, `macos-latest` arm64, `windows-2022` x86_64) |
 | `play.html` | Self-contained zero-dependency 3D WebGL browser tank racer (WASD+Mouse vs embedded Q8 PPO AI) |
 | `examples/mujoco_backend/` | MuJoCo 4.2.0 C-API proof-of-concept (`88 LOC` `importc`, live `hfield_data`, `0.180 µs` `mj_getState` snapshots) |
@@ -136,7 +137,7 @@ make check-flmm                                   # Ozturk (2025) FLMM 5/5 check
 make client-shot                                  # Offscreen Vulkan render verification (llvmpipe/GPU)
 make client-net-test                              # 2-process bit-exact ENet rollback
 make client-net-test-full                         # 2-process rollback + spatial audio deduplication
-make client-net-auth-test                         # Room-token rejection + valid handshake parity
+make client-net-auth-test                         # Mismatched room-code rejection + matching-code parity (filter test, not security)
 make client-wan-test                              # 1,200f WAN jitter/loss/skew + desync detector + .rep roundtrip
 make release-pkg VERSION=local                    # Build & smoke-test portable Linux tarball
 
@@ -152,6 +153,22 @@ make rollback                                     # Headless ENet UDP + memcpy r
 # 5. Browser fallback (zero native deps)
 make play                                         # serves play.html on http://localhost:8080/play.html
 ```
+
+---
+
+## Multiplayer Networking & Room-Code Threat Model
+
+The `--room:<code>` flag (default `"public"`) is a **non-cryptographic room-label and protocol-version filter**, not an authentication or encryption mechanism. See **[`docs/threat_model.md`](docs/threat_model.md)** for the full threat model and implementation audit.
+
+- **How it works:** `computeRoomToken` (`match_coro.nim`) hashes `NetProtoVersion` (`1`) and the room code with a deterministic, unkeyed **32-bit FNV-1a** function (mapping `0` to `1`). The joining peer sends that `uint32` in the cleartext ENet UDP `CONNECT` header `data` field (`enet_host_connect`), and `runHostLobby` disconnects mismatches with `DisconnectBadRoomToken` (`0xBAD00001`).
+- **What it DOES provide:** Accidental cross-room and protocol-version filtering between cooperative, friendly peers so builds on different room labels or incompatible `NetProtoVersion` values do not join the wrong lobby.
+- **What it DOES NOT provide:**
+  - **No encryption / confidentiality:** All ENet UDP packets (`CONNECT` `data`, channel-0 `InputPacket`, channel-1 `SyncCheckPacket` & `RematchMagic`) are sent in cleartext.
+  - **No cryptographic authentication:** No key, salt, nonce, MAC, or challenge–response; the joining peer does not authenticate the host.
+  - **No anti-replay, anti-spoofing, MITM, brute-force, or DoS protection:** Any on-path observer can capture and replay the static 32-bit token verbatim, inject/spoof UDP packets, or fill the host's 2-peer UDP lobby (`ENET_HOST_ANY` / `0.0.0.0`).
+  - **No local secrecy:** `tank_client.nim:startNetLobby` prints `room='<roomCode>'` verbatim to stdout; `--room:<code>` is visible in CLI history/`ps`; the HUD `"Room Code"` field (`client_hud.nim`) is unmasked text. **Never reuse passwords or secrets as room codes.**
+- **Test scope (`make client-net-auth-test`):** Retained under its existing target name for CI continuity; it verifies functional mismatch rejection (`frame=0`, `"Invalid room code or protocol mismatch"`) and subsequent matching-code `FNV1a64` parity—it does **not** test cryptographic security, anti-replay, or DoS resistance.
+- **Deployment guidance:** Use directly on a **trusted LAN**, or tunnel UDP through an encrypted, authenticated overlay VPN (**WireGuard**, **Tailscale**, etc.) when playing over the public Internet/WAN. Do not port-forward the host UDP port directly to untrusted networks assuming `--room` provides access control.
 
 ---
 
